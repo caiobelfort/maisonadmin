@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Maison Lumière | Matrículas</title>
+<style>
+:root{--ink:#332b3d;--muted:#756c7d;--plum:#806b98;--rose:#eadde8;--cream:#fbf8f6;--line:#e8e0e8;--white:#fff;--green:#39765b}
+*{box-sizing:border-box}body{margin:0;background:var(--cream);color:var(--ink);font:15px/1.5 Arial,sans-serif}
+header{background:linear-gradient(120deg,#f4eaf1,#eeeaf5);padding:28px 18px;text-align:center;border-bottom:1px solid var(--line)}
+.brand{font-family:Georgia,serif;font-size:29px;letter-spacing:2px;color:#69547e}.sub{color:var(--muted);font-size:12px;letter-spacing:2px}
+nav{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding:14px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+button,.tab{border:0;border-radius:10px;padding:10px 15px;background:var(--plum);color:white;font-weight:600;cursor:pointer}
+.tab{background:#f1ebf3;color:var(--ink)}.tab.active{background:var(--plum);color:#fff}
+main{max-width:1000px;margin:22px auto;padding:0 14px}.panel{background:white;border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:16px;box-shadow:0 3px 14px #3c2b4a0a}
+h1,h2,h3{font-family:Georgia,serif;font-weight:500;margin:0 0 12px}h2{font-size:23px;color:#69547e}h3{font-size:18px}
+label{display:block;font-size:13px;font-weight:700;margin:12px 0 5px}
+input,select,textarea{width:100%;padding:11px;border:1px solid #dcd3df;border-radius:9px;background:#fff;color:var(--ink);font:inherit}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+small,.muted{color:var(--muted)}.checkrow{display:flex;gap:9px;align-items:center;margin:8px 0}.checkrow input{width:auto}
+.checkrow label{margin:0;font-weight:400}.price{font-size:24px;color:#69547e;font-family:Georgia,serif}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.secondary{background:#eee8f0;color:var(--ink)}.danger{background:#a34d5b}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);vertical-align:top}th{color:#69547e}
+.statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.stat{background:#f7f2f7;padding:14px;border-radius:12px}.stat b{display:block;font:25px Georgia;color:#69547e}
+.hidden{display:none}.note{background:#fbf4e9;padding:12px;border-radius:10px;color:#725b36;font-size:13px}
+.success{background:#edf6f0;padding:12px;border-radius:10px;color:var(--green)}
+footer{text-align:center;color:var(--muted);padding:25px;font-size:12px}
+@media(max-width:600px){.panel{padding:15px}header{padding:22px 12px}.brand{font-size:24px}table{display:block;overflow-x:auto}}
+</style></head>
+<body>
+<header><div class="brand">MAISON LUMIÈRE</div><div class="sub">HUB CULTURAL · MATRÍCULAS</div><p>Seu movimento começa aqui.</p></header>
+<nav>
+<button class="tab active" data-tab="form">Nova matrícula</button>
+<button class="tab" data-tab="admin">Painel administrativo</button>
+<button class="tab" data-tab="classes">Turmas e valores</button>
+</nav>
+<main>
+<section id="form" class="view">
+<div class="panel"><h2>Ficha de matrícula</h2><p class="muted">Preencha seus dados e escolha sua turma. O envio registra a solicitação neste dispositivo.</p>
+<form id="enroll">
+<div class="grid">
+<div><label>Nome completo *</label><input name="nome" required></div>
+<div><label>Data de nascimento *</label><input name="nascimento" type="date" required></div>
+<div><label>CPF</label><input name="cpf" placeholder="000.000.000-00"></div>
+<div><label>WhatsApp *</label><input name="whatsapp" required placeholder="(98) 99999-9999"></div>
+<div><label>E-mail</label><input name="email" type="email"></div>
+<div><label>Responsável (se menor)</label><input name="responsavel"></div>
+</div>
+<label>Modalidade / turma *</label><select name="turma" id="turma" required></select>
+<div class="grid"><div><label>Plano / frequência *</label><select name="plano" id="plano" required><option value="">Selecione a modalidade primeiro</option></select></div>
+<div><label>Dia(s) escolhido(s) *</label><select name="dias" required><option value="">Selecione</option><option>Segunda e quarta</option><option>Terça e quinta</option><option>Quarta e sexta</option><option>Sábado</option><option>A combinar com a secretaria</option></select></div>
+<div><label>Horário / observação</label><input name="horario" placeholder="Ex.: turma das 17h"></div>
+<div><label>Forma de pagamento *</label><select name="pagamento" required><option value="">Selecione</option><option>PIX</option><option>Dinheiro</option><option>Cartão de débito</option><option>Cartão de crédito</option></select></div>
+</div>
+<div class="grid"><div><label>Valor mensal / aula</label><input id="valor" name="valor" readonly></div><div><label>Taxa de matrícula</label><input value="R$ 50,00" readonly></div><div><label>Aula experimental</label><input value="R$ 30,00" readonly></div><div><label>Vencimento mensal</label><input value="Todo dia 10" readonly></div></div>
+<label>Informações importantes / necessidades</label><textarea name="observacoes" rows="3"></textarea>
+<div class="checkrow"><input type="checkbox" required id="contrato"><label for="contrato">Declaro que li e aceito as regras e o contrato da Maison Lumière. *</label></div>
+<div class="checkrow"><input type="checkbox" id="imagem"><label for="imagem">Autorizo o uso de imagem (opcional).</label></div>
+<div class="note">A vaga só será confirmada após o pagamento da taxa de matrícula de R$ 50,00 e o aceite do contrato. A mensalidade vence todo dia 10. Aula experimental: R$ 30,00, com crédito integral na primeira mensalidade se a matrícula for efetivada em até 5 dias corridos. Aula particular: R$ 95,00 por 1 hora.</div>
+<div class="actions"><button type="submit">Enviar matrícula</button><button type="reset" class="secondary">Limpar formulário</button></div>
+<div id="feedback" aria-live="polite"></div>
+</form></div>
+</section>
+<section id="admin" class="view hidden">
+<div class="panel"><h2>Painel administrativo</h2><p class="muted">Os registros ficam salvos localmente neste navegador. Exporte uma cópia regularmente.</p>
+<div class="statgrid"><div class="stat"><b id="total">0</b>Solicitações</div><div class="stat"><b id="confirmed">0</b>Confirmadas</div><div class="stat"><b id="pending">0</b>Aguardando</div></div>
+<div class="actions"><button id="csv">Exportar CSV</button><button id="backup" class="secondary">Baixar backup JSON</button><label class="secondary" style="padding:10px 14px;border-radius:10px;cursor:pointer">Importar backup <input id="restore" type="file" accept=".json" style="display:none"></label></div>
+</div>
+<div class="panel"><h3>Matrículas recebidas</h3><div style="overflow-x:auto"><table><thead><tr><th>Aluna</th><th>Turma / dias</th><th>Contato</th><th>Valor</th><th>Pagamento</th><th>Status</th><th>Ações</th></tr></thead><tbody id="records"><tr><td colspan="7" class="muted">Nenhuma matrícula cadastrada.</td></tr></tbody></table></div></div>
+<div class="panel"><h3>Lembretes para WhatsApp</h3><p class="muted">Copie e envie manualmente. O sistema não dispara mensagens sozinho.</p>
+<label>Mensagem de lembrete de aula</label><textarea id="classmsg" rows="2">Olá! Passando para lembrar da sua aula na Maison Lumière. Esperamos você!</textarea><button class="secondary" onclick="copyText('classmsg')">Copiar mensagem</button>
+<label>Mensagem de mensalidade</label><textarea id="paymsg" rows="2">Olá! Lembramos que a mensalidade da Maison Lumière vence todo dia 10. Obrigada!</textarea><button class="secondary" onclick="copyText('paymsg')">Copiar mensagem</button>
+</div>
+</section>
+<section id="classes" class="view hidden">
+<div class="panel"><h2>Turmas e valores</h2><p class="muted">Edite os valores e nomes abaixo. Eles alimentam o formulário de matrícula neste navegador.</p>
+<div class="grid"><div><label>Nome da turma/modalidade</label><input id="newname" placeholder="Ex.: Ballet Adulto"></div><div><label>Mensalidade (R$)</label><input id="newprice" type="number" min="0" step="0.01" placeholder="150"></div></div>
+<button id="addclass" style="margin-top:12px">Adicionar turma</button>
+<div style="overflow-x:auto;margin-top:15px"><table><thead><tr><th>Turma</th><th>Mensalidade</th><th>Ação</th></tr></thead><tbody id="classtable"></tbody></table></div>
+<div class="note" style="margin-top:14px">Valores iniciais são referências editáveis, não uma tabela definitiva. Confirme os preços e horários oficiais antes de divulgar o formulário.</div>
+</div></section>
+</main><footer>Maison Lumière Hub Cultural · Cadastro local demonstrativo</footer>
+<script>
+const defaults=[
+["Baby",220,"infantil"],["Infantil",220,"infantil"],["Juvenil",200,"adulto"],["Adulto",200,"adulto"],
+["Dança do Ventre",200,"adulto"],["K-pop / Hip Hop",200,"adulto"]
+];
+let classes=JSON.parse(localStorage.getItem("ml_classes")||"null")||defaults;
+let entries=JSON.parse(localStorage.getItem("ml_entries")||"[]");
+const money=n=>Number(n||0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+function save(){localStorage.setItem("ml_classes",JSON.stringify(classes));localStorage.setItem("ml_entries",JSON.stringify(entries))}
+function fillSelect(){const s=document.getElementById("turma");s.innerHTML='<option value="">Selecione</option>'+classes.map((c,i)=>`<option value="${i}">${c[0]}</option>`).join("");}
+function planOptions(){const i=document.getElementById("turma").value,c=classes[Number(i)],p=document.getElementById("plano");p.innerHTML='<option value="">Selecione</option>';if(!c){document.getElementById("valor").value="";return}
+let opts=c[2]==="infantil"?[["2x na semana",220],["1x na semana",150],["Sábado (Baby, 1h)",170]]:[["2x na semana",200],["1x na semana",150],["Sábado (1h30)",190]];
+if(c[0]==="Baby")opts=[["2x na semana",220],["1x na semana",150],["Sábado (1h)",170]];
+opts.forEach((o,i)=>{let el=document.createElement("option");el.value=String(i);el.textContent=o[0]+" — "+money(o[1]);el.dataset.price=o[1];p.appendChild(el)});let priv=document.createElement("option");priv.value="particular";priv.textContent="Aula particular (1h) — R$ 95,00";priv.dataset.price="95";p.appendChild(priv);document.getElementById("valor").value=""}
+function updatePrice(){let p=document.getElementById("plano"),o=p.options[p.selectedIndex];document.getElementById("valor").value=o&&o.dataset.price?money(o.dataset.price)+(p.value==="particular"?" / aula":" / mês"):""}
+document.getElementById("turma").addEventListener("change",planOptions);
+document.getElementById("plano").addEventListener("change",updatePrice);
+document.getElementById("enroll").addEventListener("submit",e=>{e.preventDefault();const f=new FormData(e.target),c=classes[Number(f.get("turma"))],p=document.getElementById("plano"),o=p.options[p.selectedIndex];let item=Object.fromEntries(f.entries());item.turma=c[0];item.plano=o.textContent;item.valor=Number(o.dataset.price||0);item.status="Aguardando pagamento/validação";item.criado=new Date().toLocaleString("pt-BR");item.contrato=document.getElementById("contrato").checked;item.imagem=document.getElementById("imagem").checked;entries.unshift(item);save();e.target.reset();updatePrice();document.getElementById("feedback").innerHTML='<p class="success">Solicitação registrada neste dispositivo. A secretaria deverá conferir os dados, receber a taxa e confirmar a vaga.</p>';render();});
+function render(){document.getElementById("total").textContent=entries.length;document.getElementById("confirmed").textContent=entries.filter(x=>x.status==="Confirmada").length;document.getElementById("pending").textContent=entries.filter(x=>x.status!=="Confirmada").length;let tb=document.getElementById("records");tb.innerHTML=entries.length?entries.map((x,i)=>`<tr><td>${esc(x.nome)}<br><small>${esc(x.criado||"")}</small></td><td>${esc(x.turma)}<br><small>${esc(x.plano||"")} · ${esc(x.dias)} ${esc(x.horario||"")}</small></td><td>${esc(x.whatsapp)}</td><td>${money(x.valor)}</td><td>${esc(x.pagamento)}</td><td>${esc(x.status)}</td><td><button class="secondary" onclick="toggleStatus(${i})">Alterar status</button> <button class="danger" onclick="removeEntry(${i})">Excluir</button></td></tr>`).join(""):'<tr><td colspan="7" class="muted">Nenhuma matrícula cadastrada.</td></tr>'}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function toggleStatus(i){entries[i].status=entries[i].status==="Confirmada"?"Aguardando pagamento/validação":"Confirmada";save();render()}
+function removeEntry(i){if(confirm("Excluir este cadastro?")){entries.splice(i,1);save();render()}}
+function renderClasses(){document.getElementById("classtable").innerHTML=classes.map((c,i)=>`<tr><td>${esc(c[0])}</td><td>${c[2]==="infantil"?"Infantil":"Adulto"} · tabela de planos</td><td><button class="secondary" onclick="editClass(${i})">Editar</button> <button class="danger" onclick="deleteClass(${i})">Excluir</button></td></tr>`).join("");fillSelect();updatePrice()}
+function editClass(i){let n=prompt("Nome da turma:",classes[i][0]);if(n===null)return;let p=prompt("Valor de referência (R$):",classes[i][1]);if(p===null)return;let cat=prompt("Categoria: infantil ou adulto",classes[i][2]);if(cat===null)return;classes[i]=[n,Number(p),cat];save();renderClasses()}
+function deleteClass(i){if(confirm("Excluir turma?")){classes.splice(i,1);save();renderClasses()}}
+document.getElementById("addclass").onclick=()=>{let n=document.getElementById("newname").value.trim(),p=Number(document.getElementById("newprice").value);if(!n||!p){alert("Informe nome e valor.");return}let cat=prompt("Categoria da turma: infantil ou adulto","adulto")||"adulto";classes.push([n,p,cat]);document.getElementById("newname").value="";document.getElementById("newprice").value="";save();renderClasses()}
+document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("active",x===b));document.querySelectorAll(".view").forEach(x=>x.classList.toggle("hidden",x.id!==b.dataset.tab));if(b.dataset.tab==="admin")render();if(b.dataset.tab==="classes")renderClasses()});
+function copyText(id){let el=document.getElementById(id);el.select();document.execCommand("copy");alert("Mensagem copiada.")}
+document.getElementById("csv").onclick=()=>{let cols=["nome","nascimento","cpf","whatsapp","email","responsavel","turma","dias","horario","valor","pagamento","status","criado"];let csv=[cols.join(";"),...entries.map(x=>cols.map(k=>'"'+String(x[k]??"").replace(/"/g,'""')+'"').join(";"))].join("\n");download("matriculas-maison.csv","\ufeff"+csv,"text/csv;charset=utf-8")};
+document.getElementById("backup").onclick=()=>download("backup-maison.json",JSON.stringify({classes,entries},null,2),"application/json");
+document.getElementById("restore").onchange=async e=>{try{let d=JSON.parse(await e.target.files[0].text());if(!Array.isArray(d.entries)||!Array.isArray(d.classes))throw 0;classes=d.classes;entries=d.entries;save();render();renderClasses();alert("Backup restaurado.")}catch{alert("Arquivo de backup inválido.")}};
+function download(name,data,type){let a=document.createElement("a"),u=URL.createObjectURL(new Blob([data],{type}));a.href=u;a.download=name;a.click();URL.revokeObjectURL(u)}
+fillSelect();renderClasses();render();
+</script></body></html>
