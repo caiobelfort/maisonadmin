@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::business::{
     Service,
-    models::{self as data, Matricula, Plano, Store, Turma, money},
+    models::{self as data, Class, EnrollmentForm, Plan, Store, money},
 };
 
 type Items = SearchableVec<SharedString>;
@@ -29,33 +29,35 @@ const NOTE_FG: u32 = 0x725b36;
 const OK_BG: u32 = 0xedf6f0;
 const OK_FG: u32 = 0x39765b;
 
-const MSG_AULA: &str = "Olá! Passando para lembrar da sua aula na Maison Lumière. Esperamos você!";
-const MSG_MENSALIDADE: &str =
+const CLASS_REMINDER: &str =
+    "Olá! Passando para lembrar da sua aula na Maison Lumière. Esperamos você!";
+const TUITION_REMINDER: &str =
     "Olá! Lembramos que a mensalidade da Maison Lumière vence todo dia 10. Obrigada!";
 
 struct Form {
-    nome: Entity<InputState>,
-    nascimento: Entity<InputState>,
+    person: Sel,
+    name: Entity<InputState>,
+    birth_date: Entity<InputState>,
     cpf: Entity<InputState>,
     whatsapp: Entity<InputState>,
     email: Entity<InputState>,
-    responsavel: Entity<InputState>,
-    horario: Entity<InputState>,
-    observacoes: Entity<TextareaState>,
-    turma: Sel,
-    plano: Sel,
-    dias: Sel,
-    pagamento: Sel,
-    planos: Vec<Plano>,
-    contrato: bool,
-    imagem: bool,
+    guardian: Entity<InputState>,
+    schedule: Entity<InputState>,
+    notes: Entity<TextareaState>,
+    class: Sel,
+    plan: Sel,
+    days: Sel,
+    payment_method: Sel,
+    plans: Vec<Plan>,
+    accepted_terms: bool,
+    image_consent: bool,
     feedback: Option<SharedString>,
 }
 
 struct ClassForm {
-    nome: Entity<InputState>,
-    valor: Entity<InputState>,
-    categoria: Sel,
+    name: Entity<InputState>,
+    amount: Entity<InputState>,
+    category: Sel,
     editing: Option<usize>,
 }
 
@@ -66,7 +68,6 @@ enum Page {
     Finance,
     Classes,
     Messages,
-    Backups,
 }
 
 impl Page {
@@ -77,7 +78,6 @@ impl Page {
             Self::Finance => "Financeiro",
             Self::Classes => "Turmas e planos",
             Self::Messages => "Mensagens",
-            Self::Backups => "Dados e backups",
         }
     }
 
@@ -88,22 +88,17 @@ impl Page {
             Self::Finance => "Gerencie cobranças e registre os pagamentos recebidos.",
             Self::Classes => "Organize as modalidades disponíveis para matrícula.",
             Self::Messages => "Prepare os lembretes enviados pela secretaria.",
-            Self::Backups => "Configure cópias de segurança e restaure os dados.",
         }
     }
 }
 
-gpui_kit::actions!(
-    maison,
-    [NewEnrollment, OpenEnrollments, OpenFinance, OpenBackups]
-);
+gpui_kit::actions!(maison, [NewEnrollment, OpenEnrollments, OpenFinance]);
 
 pub fn bind_shortcuts(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewEnrollment, Some("Maison")),
         KeyBinding::new("ctrl-1", OpenEnrollments, Some("Maison")),
         KeyBinding::new("ctrl-2", OpenFinance, Some("Maison")),
-        KeyBinding::new("ctrl-,", OpenBackups, Some("Maison")),
     ]);
 }
 
@@ -114,8 +109,8 @@ pub struct MaisonApp {
     page: Page,
     form: Form,
     class_form: ClassForm,
-    msg_aula: Entity<TextareaState>,
-    msg_mensalidade: Entity<TextareaState>,
+    class_reminder: Entity<TextareaState>,
+    tuition_reminder: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -179,50 +174,54 @@ impl MaisonApp {
                 InputState::new(window, cx)
                     .default_value(chrono::Local::now().format("%d/%m/%Y").to_string())
             }),
-            method: select(window, cx, strs(data::PAGAMENTOS)),
+            method: select(window, cx, strs(data::PAYMENT_METHODS)),
         };
-        let turmas: Vec<SharedString> = store
+        let classes: Vec<SharedString> = store
             .classes
             .iter()
-            .map(|c| c.nome().to_string().into())
+            .map(|c| c.name().to_string().into())
             .collect();
 
         let form = Form {
-            nome: input(window, cx, ""),
-            nascimento: masked(window, cx, "99/99/9999"),
+            person: select(window, cx, person_labels(store)),
+            name: input(window, cx, ""),
+            birth_date: masked(window, cx, "99/99/9999"),
             cpf: masked(window, cx, "999.999.999-99"),
             whatsapp: masked(window, cx, "(99) 99999-9999"),
             email: input(window, cx, ""),
-            responsavel: input(window, cx, ""),
-            horario: input(window, cx, "Ex.: turma das 17h"),
-            observacoes: textarea(window, cx, "", 3),
-            turma: select(window, cx, turmas),
-            plano: select(window, cx, vec![]),
-            dias: select(window, cx, strs(data::DIAS)),
-            pagamento: select(window, cx, strs(data::PAGAMENTOS)),
-            planos: vec![],
-            contrato: false,
-            imagem: false,
+            guardian: input(window, cx, ""),
+            schedule: input(window, cx, "Ex.: turma das 17h"),
+            notes: textarea(window, cx, "", 3),
+            class: select(window, cx, classes),
+            plan: select(window, cx, vec![]),
+            days: select(window, cx, strs(data::DAYS)),
+            payment_method: select(window, cx, strs(data::PAYMENT_METHODS)),
+            plans: vec![],
+            accepted_terms: false,
+            image_consent: false,
             feedback: None,
         };
         let class_form = ClassForm {
-            nome: input(window, cx, "Ex.: Ballet Adulto"),
-            valor: input(window, cx, "150"),
-            categoria: select(window, cx, strs(&["Infantil", "Adulto"])),
+            name: input(window, cx, "Ex.: Ballet Adulto"),
+            amount: input(window, cx, "150"),
+            category: select(window, cx, strs(&["Infantil", "Adulto"])),
             editing: None,
         };
 
         let subs = vec![
             cx.subscribe_in(
-                &form.turma,
-                window,
-                |this, _, _: &SelectEvent<Items>, window, cx| this.refresh_planos(window, cx),
-            ),
-            cx.subscribe_in(
-                &form.plano,
+                &form.person,
                 window,
                 |_, _, _: &SelectEvent<Items>, _, cx| cx.notify(),
             ),
+            cx.subscribe_in(
+                &form.class,
+                window,
+                |this, _, _: &SelectEvent<Items>, window, cx| this.refresh_plans(window, cx),
+            ),
+            cx.subscribe_in(&form.plan, window, |_, _, _: &SelectEvent<Items>, _, cx| {
+                cx.notify()
+            }),
         ];
 
         let this = Self {
@@ -232,8 +231,8 @@ impl MaisonApp {
             page: Page::Enrollments,
             form,
             class_form,
-            msg_aula: textarea(window, cx, MSG_AULA, 2),
-            msg_mensalidade: textarea(window, cx, MSG_MENSALIDADE, 2),
+            class_reminder: textarea(window, cx, CLASS_REMINDER, 2),
+            tuition_reminder: textarea(window, cx, TUITION_REMINDER, 2),
             _subscriptions: subs,
         };
         this.focus_handle.focus(window, cx);
@@ -259,108 +258,71 @@ impl MaisonApp {
             s.set_items(SearchableVec::new(items), window, cx);
             s.set_selected_index(None, window, cx);
         });
-        self.announce_backup(false, window, cx);
+        let items = person_labels(self.service.state());
+        self.form.person.update(cx, |s, cx| {
+            s.set_items(SearchableVec::new(items), window, cx);
+            s.set_selected_index(None, window, cx);
+        });
         cx.notify();
         true
     }
 
-    fn backup_now(&mut self, announce: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.service.backup_now();
-        self.announce_backup(announce, window, cx);
-        cx.notify();
-    }
-
-    fn announce_backup(&self, announce: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(status) = self.service.backup_status() {
-            if !status.ok {
-                window.push_notification(Notification::error(status.message.clone()), cx);
-            } else if announce {
-                window.push_notification(Notification::success(status.message.clone()), cx);
-            }
-        }
-    }
-
-    fn choose_backup_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Usar esta pasta para backup".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(dir) = paths.into_iter().next() else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                let result = this.service.configure_backup(Some(dir));
-                if this.completed(result, window, cx) {
-                    this.announce_backup(true, window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn disable_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self.service.configure_backup(None);
-        self.completed(result, window, cx);
-    }
-
-    fn refresh_planos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.form.planos = selected(&self.form.turma, cx)
+    fn refresh_plans(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form.plans = selected(&self.form.class, cx)
             .and_then(|i| self.service.state().classes.get(i))
-            .map(data::planos_da_turma)
+            .map(data::class_plans)
             .unwrap_or_default();
         let items: Vec<SharedString> = self
             .form
-            .planos
+            .plans
             .iter()
-            .map(|p| SharedString::from(p.rotulo.clone()))
+            .map(|p| SharedString::from(p.label.clone()))
             .collect();
-        self.form.plano.update(cx, |s, cx| {
+        self.form.plan.update(cx, |s, cx| {
             s.set_items(SearchableVec::new(items), window, cx);
             s.set_selected_index(None, window, cx);
         });
         cx.notify();
     }
 
-    fn refresh_turmas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh_classes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let names: Vec<SharedString> = self
             .service
             .state()
             .classes
             .iter()
-            .map(|c| SharedString::from(c.nome().to_string()))
+            .map(|c| SharedString::from(c.name().to_string()))
             .collect();
-        self.form.turma.update(cx, |s, cx| {
+        self.form.class.update(cx, |s, cx| {
             s.set_items(SearchableVec::new(names), window, cx);
             s.set_selected_index(None, window, cx);
         });
-        self.refresh_planos(window, cx);
+        self.refresh_plans(window, cx);
     }
 
-    fn plano_atual(&self, cx: &App) -> Option<&Plano> {
-        selected(&self.form.plano, cx).and_then(|i| self.form.planos.get(i))
+    fn current_plan(&self, cx: &App) -> Option<&Plan> {
+        selected(&self.form.plan, cx).and_then(|i| self.form.plans.get(i))
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let f = &self.form;
-        let turma = selected(&f.turma, cx)
+        let person = selected(&f.person, cx)
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| self.service.state().people.get(i))
+            .map(|p| p.id.clone());
+        let class = selected(&f.class, cx)
             .and_then(|i| self.service.state().classes.get(i))
             .cloned();
-        let plano = self.plano_atual(cx).cloned();
-        let dias = selected(&f.dias, cx).map(|i| data::DIAS[i].to_string());
-        let pagamento = selected(&f.pagamento, cx).map(|i| data::PAGAMENTOS[i].to_string());
+        let plan = self.current_plan(cx).cloned();
+        let days = selected(&f.days, cx).map(|i| data::DAYS[i].to_string());
+        let payment_method =
+            selected(&f.payment_method, cx).map(|i| data::PAYMENT_METHODS[i].to_string());
 
-        let nome = value(&f.nome, cx);
-        let nascimento = value(&f.nascimento, cx);
+        let name = value(&f.name, cx);
+        let birth_date = value(&f.birth_date, cx);
         let whatsapp = value(&f.whatsapp, cx);
-        let (Some(turma), Some(plano), Some(dias), Some(pagamento)) =
-            (turma, plano, dias, pagamento)
+        let (Some(class), Some(plan), Some(days), Some(payment_method)) =
+            (class, plan, days, payment_method)
         else {
             window.push_notification(
                 Notification::warning("Selecione turma, plano, dias e forma de pagamento."),
@@ -369,58 +331,62 @@ impl MaisonApp {
             return;
         };
 
-        let item = Matricula {
+        let mut item = EnrollmentForm {
             id: String::new(),
-            nome,
-            nascimento,
+            name,
+            birth_date,
             cpf: value(&f.cpf, cx),
             whatsapp,
             email: value(&f.email, cx),
-            responsavel: value(&f.responsavel, cx),
-            turma: turma.nome().to_string(),
-            plano: plano.rotulo.clone(),
-            dias,
-            horario: value(&f.horario, cx),
-            pagamento,
-            valor: plano.valor,
-            observacoes: f.observacoes.read(cx).value().trim().to_string(),
+            guardian: value(&f.guardian, cx),
+            class: class.name().to_string(),
+            plan: plan.label.clone(),
+            days,
+            schedule: value(&f.schedule, cx),
+            payment_method,
+            amount: plan.amount,
+            notes: f.notes.read(cx).value().trim().to_string(),
             status: String::new(),
-            criado: String::new(),
-            contrato: f.contrato,
-            imagem: f.imagem,
+            created_at: String::new(),
+            accepted_terms: f.accepted_terms,
+            image_consent: f.image_consent,
         };
-        let result = self.service.enroll(item);
+        if person.is_some() {
+            item.whatsapp.clear();
+            item.email.clear();
+            item.guardian.clear();
+        }
+        let result = self.service.enroll(item, &class.id, person.as_deref());
         if !self.completed(result, window, cx) {
             return;
         }
         self.reset_form(window, cx);
         self.form.feedback = Some(
-            "Solicitação registrada neste dispositivo. A secretaria deverá conferir os dados, receber a taxa e confirmar a vaga.".into(),
+            "Inscrição registrada. A taxa de matrícula se aplica somente a quem se tornou aluno pela primeira vez.".into(),
         );
     }
 
     fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let f = &self.form;
         for i in [
-            &f.nome,
-            &f.nascimento,
+            &f.name,
+            &f.birth_date,
             &f.cpf,
             &f.whatsapp,
             &f.email,
-            &f.responsavel,
-            &f.horario,
+            &f.guardian,
+            &f.schedule,
         ] {
             i.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        f.observacoes
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        for s in [&f.turma, &f.dias, &f.pagamento] {
+        f.notes.update(cx, |s, cx| s.set_value("", window, cx));
+        for s in [&f.person, &f.class, &f.days, &f.payment_method] {
             s.update(cx, |s, cx| s.set_selected_index(None, window, cx));
         }
-        self.form.contrato = false;
-        self.form.imagem = false;
+        self.form.accepted_terms = false;
+        self.form.image_consent = false;
         self.form.feedback = None;
-        self.refresh_planos(window, cx);
+        self.refresh_plans(window, cx);
     }
 
     fn toggle_status(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -453,11 +419,11 @@ impl MaisonApp {
 
     fn remove_entry(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm(
-            "Excluir este cadastro?",
+            "Excluir esta inscrição? A matrícula e as cobranças serão mantidas.",
             window,
             cx,
             move |this, window, cx| {
-                let result = this.service.remove_enrollment(ix);
+                let result = this.service.remove_inscription(ix);
                 this.completed(result, window, cx);
             },
         );
@@ -465,20 +431,20 @@ impl MaisonApp {
 
     fn save_class(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cf = &self.class_form;
-        let nome = value(&cf.nome, cx);
-        let valor = data::parse_money(&value(&cf.valor, cx));
-        let (Some(valor), false) = (valor, nome.is_empty()) else {
+        let name = value(&cf.name, cx);
+        let amount = data::parse_money(&value(&cf.amount, cx));
+        let (Some(amount), false) = (amount, name.is_empty()) else {
             window.push_notification(Notification::warning("Informe nome e valor."), cx);
             return;
         };
-        let categoria = data::CATEGORIAS[selected(&cf.categoria, cx).unwrap_or(1)].to_string();
-        let turma = Turma(nome, valor, categoria);
-        let result = self.service.save_class(cf.editing, turma);
+        let category = data::CATEGORIES[selected(&cf.category, cx).unwrap_or(1)].to_string();
+        let class = Class::new(name, amount, category);
+        let result = self.service.save_class(cf.editing, class);
         if !self.completed(result, window, cx) {
             return;
         }
         self.cancel_class_edit(window, cx);
-        self.refresh_turmas(window, cx);
+        self.refresh_classes(window, cx);
     }
 
     fn edit_class(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -487,13 +453,13 @@ impl MaisonApp {
         };
         let cf = &mut self.class_form;
         cf.editing = Some(ix);
-        cf.nome
-            .update(cx, |s, cx| s.set_value(t.0.clone(), window, cx));
-        cf.valor.update(cx, |s, cx| {
-            s.set_value(format!("{:.2}", t.1).replace('.', ","), window, cx)
+        cf.name
+            .update(cx, |s, cx| s.set_value(t.name.clone(), window, cx));
+        cf.amount.update(cx, |s, cx| {
+            s.set_value(format!("{:.2}", t.amount).replace('.', ","), window, cx)
         });
-        let cat = if t.is_infantil() { 0 } else { 1 };
-        cf.categoria.update(cx, |s, cx| {
+        let cat = if t.is_for_children() { 0 } else { 1 };
+        cf.category.update(cx, |s, cx| {
             s.set_selected_index(Some(IndexPath::new(cat)), window, cx)
         });
         cx.notify();
@@ -502,9 +468,9 @@ impl MaisonApp {
     fn cancel_class_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cf = &mut self.class_form;
         cf.editing = None;
-        cf.nome.update(cx, |s, cx| s.set_value("", window, cx));
-        cf.valor.update(cx, |s, cx| s.set_value("", window, cx));
-        cf.categoria
+        cf.name.update(cx, |s, cx| s.set_value("", window, cx));
+        cf.amount.update(cx, |s, cx| s.set_value("", window, cx));
+        cf.category
             .update(cx, |s, cx| s.set_selected_index(None, window, cx));
         cx.notify();
     }
@@ -516,7 +482,7 @@ impl MaisonApp {
                 if this.class_form.editing == Some(ix) {
                     this.cancel_class_edit(window, cx);
                 }
-                this.refresh_turmas(window, cx);
+                this.refresh_classes(window, cx);
             }
         });
     }
@@ -534,38 +500,12 @@ impl MaisonApp {
         let rx = cx.prompt_for_new_path(&dir, Some(name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
-            this.update_in(cx, |this, window, cx| {
-                let msg = match this.service.export(&path, &content) {
+            this.update_in(cx, |_, window, cx| {
+                let msg = match std::fs::write(&path, content) {
                     Ok(()) => Notification::success(format!("Arquivo salvo em {}", path.display())),
                     Err(e) => Notification::error(format!("Falha ao salvar: {e}")),
                 };
                 window.push_notification(msg, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn import_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Importar backup".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                match this.service.read_backup(&path) {
-                    Ok(store) => this.confirm_restore(store, window, cx),
-                    Err(_) => window
-                        .push_notification(Notification::error("Arquivo de backup inválido."), cx),
-                }
             })
             .ok();
         })
@@ -580,39 +520,17 @@ impl MaisonApp {
 
     // ---------- views ----------
 
-    fn confirm_restore(&mut self, store: Store, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(PromptLevel::Warning,
-            "Substituir todos os dados pelo backup?",
-            Some("Isso substitui matrículas, turmas e cobranças. Backups antigos não contêm financeiro. Uma cópia do estado atual será preservada."),
-            &["Restaurar", "Cancelar"], cx);
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
-                return;
-            }
-            this.update_in(cx, |this, window, cx| {
-                let result = this.service.restore(store);
-                if !this.completed(result, window, cx) {
-                    return;
-                }
-                this.refresh_turmas(window, cx);
-                this.cancel_class_edit(window, cx);
-                window.push_notification(Notification::success("Backup restaurado."), cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn add_charge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = (|| -> anyhow::Result<crate::business::finance::Charge> {
             let student = selected(&self.finance.student, cx)
-                .and_then(|i| self.service.state().entries.get(i))
-                .ok_or_else(|| anyhow::anyhow!("Selecione a matrícula"))?;
+                .and_then(|i| self.service.state().registrations.get(i))
+                .ok_or_else(|| anyhow::anyhow!("Selecione o aluno"))?;
             let due = chrono::NaiveDate::parse_from_str(&value(&self.finance.due, cx), "%d/%m/%Y")?;
             let discount = value(&self.finance.discount, cx);
             let charge = crate::business::finance::Charge {
                 id: String::new(),
-                enrollment_id: student.id.clone(),
+                student_id: student.person_id.clone(),
+                payer_id: String::new(),
                 description: value(&self.finance.description, cx),
                 due,
                 cents: crate::business::finance::cents(&value(&self.finance.amount, cx))?,
@@ -652,7 +570,7 @@ impl MaisonApp {
             let date =
                 chrono::NaiveDate::parse_from_str(&value(&self.finance.paid_date, cx), "%d/%m/%Y")?;
             let method = selected(&self.finance.method, cx)
-                .map(|i| data::PAGAMENTOS[i])
+                .map(|i| data::PAYMENT_METHODS[i])
                 .ok_or_else(|| anyhow::anyhow!("Selecione a forma de pagamento"))?;
             self.service.settle_charge(id, date, method)
         })();
@@ -672,11 +590,10 @@ impl MaisonApp {
             let name = self
                 .service
                 .state()
-                .entries
-                .iter()
-                .find(|e| e.id == c.enrollment_id)
-                .map(|e| e.nome.as_str())
-                .unwrap_or("Matrícula indisponível");
+                .person(&c.student_id)
+                .map(|e| e.name.as_str())
+                .unwrap_or("Aluno indisponível");
+            let payer = self.service.state().person(&c.payer_id);
             let id = c.id.clone();
             h_flex()
                 .items_start()
@@ -689,7 +606,10 @@ impl MaisonApp {
                         .w(px(240.))
                         .flex_shrink_0()
                         .child(name.to_owned())
-                        .child(small(c.description.clone())),
+                        .child(small(c.description.clone()))
+                        .when_some(payer.filter(|_| c.student_id != c.payer_id), |this, p| {
+                            this.child(small(format!("Responsável financeiro: {}", p.name)))
+                        }),
                 )
                 .child(
                     div()
@@ -750,7 +670,7 @@ impl MaisonApp {
                 panel()
                     .child(h3("Nova cobrança / mensalidade"))
                     .child(field(
-                        "Matrícula",
+                        "Aluno",
                         Select::new(&self.finance.student).placeholder("Selecione"),
                     ))
                     .child(field(
@@ -829,17 +749,17 @@ impl MaisonApp {
 
     fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let f = &self.form;
-        let valor = self
-            .plano_atual(cx)
+        let amount = self
+            .current_plan(cx)
             .map(|p| {
                 format!(
                     "{} / {}",
-                    money(p.valor),
-                    if p.particular { "aula" } else { "mês" }
+                    money(p.amount),
+                    if p.private_lesson { "aula" } else { "mês" }
                 )
             })
             .unwrap_or_default();
-        let plano_placeholder = if f.planos.is_empty() {
+        let plan_placeholder = if f.plans.is_empty() {
             "Selecione a modalidade primeiro"
         } else {
             "Selecione"
@@ -848,42 +768,43 @@ impl MaisonApp {
         panel()
             .child(h3("Dados da matrícula"))
             .child(muted("Campos com * são obrigatórios. O cadastro será salvo neste computador."))
-            .child(grid()
-                .child(field("Nome completo *", Input::new(&f.nome)))
-                .child(field("Data de nascimento *", Input::new(&f.nascimento)))
+            .child(field("Pessoa", Select::new(&f.person).placeholder("Novo cadastro")))
+            .when(selected(&f.person, cx).unwrap_or(0) == 0, |this| this.child(grid()
+                .child(field("Nome completo *", Input::new(&f.name)))
+                .child(field("Data de nascimento *", Input::new(&f.birth_date)))
                 .child(field("CPF", Input::new(&f.cpf)))
                 .child(field("WhatsApp *", Input::new(&f.whatsapp)))
                 .child(field("E-mail", Input::new(&f.email)))
-                .child(field("Responsável (se menor)", Input::new(&f.responsavel))))
-            .child(field("Modalidade / turma *", Select::new(&f.turma).placeholder("Selecione")))
+                .child(field("Responsável (se menor)", Input::new(&f.guardian)))))
+            .child(field("Modalidade / turma *", Select::new(&f.class).placeholder("Selecione")))
             .child(grid()
-                .child(field("Plano / frequência *", Select::new(&f.plano).placeholder(plano_placeholder)))
-                .child(field("Dia(s) escolhido(s) *", Select::new(&f.dias).placeholder("Selecione")))
-                .child(field("Horário / observação", Input::new(&f.horario)))
-                .child(field("Forma de pagamento *", Select::new(&f.pagamento).placeholder("Selecione"))))
+                .child(field("Plano / frequência *", Select::new(&f.plan).placeholder(plan_placeholder)))
+                .child(field("Dia(s) escolhido(s) *", Select::new(&f.days).placeholder("Selecione")))
+                .child(field("Horário / observação", Input::new(&f.schedule)))
+                .child(field("Forma de pagamento *", Select::new(&f.payment_method).placeholder("Selecione"))))
             .child(grid()
-                .child(field("Valor mensal / aula", readonly(valor)))
-                .child(field("Taxa de matrícula", readonly(money(data::TAXA_MATRICULA))))
-                .child(field("Aula experimental", readonly(money(data::AULA_EXPERIMENTAL))))
+                .child(field("Valor mensal / aula", readonly(amount)))
+                .child(field("Taxa única para novos alunos", readonly(money(data::REGISTRATION_FEE))))
+                .child(field("Aula experimental", readonly(money(data::TRIAL_CLASS_FEE))))
                 .child(field("Vencimento mensal", readonly("Todo dia 10".into()))))
-            .child(field("Informações importantes / necessidades", Textarea::new(&f.observacoes)))
+            .child(field("Informações importantes / necessidades", Textarea::new(&f.notes)))
             .child(v_flex().gap_2().my_3()
                 .child(Checkbox::new("contrato")
                     .label("Declaro que li e aceito as regras e o contrato da Maison Lumière. *")
-                    .checked(f.contrato)
-                    .on_click(cx.listener(|this, v: &bool, _, cx| { this.form.contrato = *v; cx.notify() })))
+                    .checked(f.accepted_terms)
+                    .on_click(cx.listener(|this, v: &bool, _, cx| { this.form.accepted_terms = *v; cx.notify() })))
                 .child(Checkbox::new("imagem")
                     .label("Autorizo o uso de imagem (opcional).")
-                    .checked(f.imagem)
-                    .on_click(cx.listener(|this, v: &bool, _, cx| { this.form.imagem = *v; cx.notify() }))))
+                    .checked(f.image_consent)
+                    .on_click(cx.listener(|this, v: &bool, _, cx| { this.form.image_consent = *v; cx.notify() }))))
             .child(note(format!(
-                "A vaga só será confirmada após o pagamento da taxa de matrícula de {} e o aceite do contrato. \
+                "A taxa de matrícula de {} é devida uma única vez, ao se tornar aluno. A inscrição na turma exige o aceite do contrato. \
                  A mensalidade vence todo dia 10. Aula experimental: {}, com crédito integral na primeira \
                  mensalidade se a matrícula for efetivada em até 5 dias corridos. Aula particular: {} por 1 hora.",
-                money(data::TAXA_MATRICULA), money(data::AULA_EXPERIMENTAL), money(data::AULA_PARTICULAR)
+                money(data::REGISTRATION_FEE), money(data::TRIAL_CLASS_FEE), money(data::PRIVATE_LESSON_FEE)
             )))
             .child(h_flex().gap_2().mt_4()
-                .child(Button::new("enviar").primary().label("Salvar matrícula")
+                .child(Button::new("enviar").primary().label("Salvar inscrição")
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
                 .child(Button::new("limpar").label("Limpar formulário")
                     .on_click(cx.listener(|this, _, window, cx| this.reset_form(window, cx)))))
@@ -892,42 +813,9 @@ impl MaisonApp {
             })
     }
 
-    fn render_backup_panel(&self, cx: &Context<Self>) -> impl IntoElement {
-        let dir = self
-            .service
-            .config()
-            .backup_dir
-            .as_ref()
-            .map(|d| d.display().to_string());
-        let ativo = dir.is_some();
-        panel()
-            .child(h3("Backup automático"))
-            .child(muted(
-                "A cada alteração (e ao abrir o app) uma cópia é gravada na pasta escolhida, mantendo as últimas \
-                 30 cópias diárias. Escolha uma pasta sincronizada pelo Google Drive para desktop. \
-                 O app confirma a gravação local; confira o envio à nuvem no Google Drive.",
-            ))
-            .child(div().mt_2().child(match &dir {
-                Some(d) => format!("Pasta: {d}"),
-                None => "Backup automático desativado.".into(),
-            }))
-            .when_some(self.service.backup_status(), |this, status| {
-                this.child(div().text_sm().text_color(rgb(if status.ok { OK_FG } else { 0xa34d5b })).child(status.message.clone()))
-            })
-            .child(h_flex().gap_2().flex_wrap().mt_3()
-                .child(Button::new("backup-dir").primary()
-                    .label(if ativo { "Trocar pasta" } else { "Escolher pasta de backup" })
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_backup_dir(window, cx))))
-                .when(ativo, |this| this
-                    .child(Button::new("backup-now").label("Fazer backup agora")
-                        .on_click(cx.listener(|this, _, window, cx| this.backup_now(true, window, cx))))
-                    .child(Button::new("backup-off").label("Desativar")
-                        .on_click(cx.listener(|this, _, window, cx| this.disable_backup(window, cx))))))
-    }
-
     fn render_admin(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries = &self.service.state().entries;
-        let confirmadas = entries.iter().filter(|m| m.confirmada()).count();
+        let entries = self.service.state().enrollment_forms();
+        let confirmed = entries.iter().filter(|m| m.is_confirmed()).count();
 
         let header = table_row(true).children(
             [
@@ -950,15 +838,19 @@ impl MaisonApp {
         );
         let rows = entries.iter().enumerate().map(|(ix, m)| {
             table_row(false)
-                .child(cell(0).child(m.nome.clone()).child(small(m.criado.clone())))
+                .child(
+                    cell(0)
+                        .child(m.name.clone())
+                        .child(small(m.created_at.clone())),
+                )
                 .child(
                     cell(1)
-                        .child(m.turma.clone())
-                        .child(small(format!("{} · {} {}", m.plano, m.dias, m.horario))),
+                        .child(m.class.clone())
+                        .child(small(format!("{} · {} {}", m.plan, m.days, m.schedule))),
                 )
                 .child(cell(2).child(m.whatsapp.clone()))
-                .child(cell(3).child(money(m.valor)))
-                .child(cell(4).child(m.pagamento.clone()))
+                .child(cell(3).child(money(m.amount)))
+                .child(cell(4).child(m.payment_method.clone()))
                 .child(cell(5).child(m.status.clone()))
                 .child(
                     cell(6).child(
@@ -991,12 +883,12 @@ impl MaisonApp {
                     .gap_3()
                     .flex_wrap()
                     .child(stat(entries.len(), "Solicitações"))
-                    .child(stat(confirmadas, "Confirmadas"))
-                    .child(stat(entries.len() - confirmadas, "Aguardando")),
+                    .child(stat(confirmed, "Confirmadas"))
+                    .child(stat(entries.len() - confirmed, "Aguardando")),
             )
             .child(
                 panel()
-                    .child(h3("Matrículas recebidas"))
+                    .child(h3("Inscrições em turmas"))
                     .child(
                         div()
                             .id("enrollments-table")
@@ -1009,11 +901,11 @@ impl MaisonApp {
                                 .items_center()
                                 .py_6()
                                 .gap_3()
-                                .child(muted("Nenhuma matrícula cadastrada."))
+                                .child(muted("Nenhuma inscrição em turma cadastrada."))
                                 .child(
                                     Button::new("first-enrollment")
                                         .primary()
-                                        .label("Cadastrar primeira matrícula")
+                                        .label("Cadastrar primeira inscrição")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.page = Page::NewEnrollment;
                                             cx.notify();
@@ -1032,47 +924,32 @@ impl MaisonApp {
             ))
             .child(field(
                 "Mensagem de lembrete de aula",
-                Textarea::new(&self.msg_aula),
+                Textarea::new(&self.class_reminder),
             ))
             .child(
                 div()
                     .mt_2()
                     .child(Button::new("copy-aula").label("Copiar mensagem").on_click(
                         cx.listener(|this, _, window, cx| {
-                            let e = this.msg_aula.clone();
+                            let e = this.class_reminder.clone();
                             this.copy(&e, window, cx)
                         }),
                     )),
             )
             .child(field(
                 "Mensagem de mensalidade",
-                Textarea::new(&self.msg_mensalidade),
+                Textarea::new(&self.tuition_reminder),
             ))
             .child(
                 div()
                     .mt_2()
                     .child(Button::new("copy-mens").label("Copiar mensagem").on_click(
                         cx.listener(|this, _, window, cx| {
-                            let e = this.msg_mensalidade.clone();
+                            let e = this.tuition_reminder.clone();
                             this.copy(&e, window, cx)
                         }),
                     )),
             )
-    }
-
-    fn render_backups(&self, cx: &Context<Self>) -> impl IntoElement {
-        v_flex().gap_3()
-            .child(self.render_backup_panel(cx))
-            .child(panel().child(h3("Exportar e restaurar"))
-                .child(muted("O backup JSON inclui matrículas, turmas e financeiro. Restaurar substitui os dados atuais."))
-                .child(h_flex().gap_2().mt_3().flex_wrap()
-                    .child(Button::new("backup").label("Exportar backup JSON")
-                        .on_click(cx.listener(|this, _, window, cx| match this.service.state().to_backup() {
-                            Ok(json) => this.export("backup-maison.json", json, window, cx),
-                            Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
-                        })))
-                    .child(Button::new("restore").label("Restaurar backup…")
-                        .on_click(cx.listener(|this, _, window, cx| this.import_backup(window, cx))))))
     }
 
     fn render_classes(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1085,7 +962,7 @@ impl MaisonApp {
             .iter()
             .enumerate()
             .map(|(ix, t)| {
-                let cat = if t.is_infantil() {
+                let cat = if t.is_for_children() {
                     "Infantil"
                 } else {
                     "Adulto"
@@ -1095,11 +972,11 @@ impl MaisonApp {
                     .gap_2()
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .child(div().flex_1().child(t.nome().to_string()))
+                    .child(div().flex_1().child(t.name().to_string()))
                     .child(
                         div()
                             .w(px(260.))
-                            .child(format!("{cat} · referência {}", money(t.1))),
+                            .child(format!("{cat} · referência {}", money(t.amount))),
                     )
                     .child(
                         h_flex()
@@ -1124,9 +1001,9 @@ impl MaisonApp {
             .child(h2("Turmas e valores"))
             .child(muted("Edite os valores e nomes abaixo. Eles alimentam o formulário de matrícula."))
             .child(grid()
-                .child(field("Nome da turma/modalidade", Input::new(&cf.nome)))
-                .child(field("Mensalidade (R$)", Input::new(&cf.valor)))
-                .child(field("Categoria", Select::new(&cf.categoria).placeholder("Adulto"))))
+                .child(field("Nome da turma/modalidade", Input::new(&cf.name)))
+                .child(field("Mensalidade (R$)", Input::new(&cf.amount)))
+                .child(field("Categoria", Select::new(&cf.category).placeholder("Adulto"))))
             .child(h_flex().gap_2().mt_3()
                 .child(Button::new("addclass").primary()
                     .label(if editing { "Salvar alterações" } else { "Adicionar turma" })
@@ -1153,7 +1030,6 @@ impl Render for MaisonApp {
             Page::Classes => self.render_classes(cx).into_any_element(),
             Page::Finance => self.render_finance(cx).into_any_element(),
             Page::Messages => self.render_messages(cx).into_any_element(),
-            Page::Backups => self.render_backups(cx).into_any_element(),
         };
         let sidebar = v_flex()
             .w(px(216.))
@@ -1192,9 +1068,7 @@ impl Render for MaisonApp {
                         ]
                         .into_iter()
                         .map(|page| self.nav_button(page, cx)),
-                    )
-                    .child(div().mt_5().child(sidebar_label("SISTEMA")))
-                    .child(self.nav_button(Page::Backups, cx)),
+                    ),
             )
             .child(
                 v_flex()
@@ -1251,11 +1125,6 @@ impl Render for MaisonApp {
                         )
                     }),
             );
-        let (status_ok, status) = match self.service.backup_status() {
-            Some(status) => (status.ok, status.message.clone()),
-            None => (false, "Backup automático não configurado".into()),
-        };
-
         v_flex()
             .track_focus(&self.focus_handle)
             .key_context("Maison")
@@ -1269,10 +1138,6 @@ impl Render for MaisonApp {
             }))
             .on_action(cx.listener(|this, _: &OpenFinance, _, cx| {
                 this.page = Page::Finance;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &OpenBackups, _, cx| {
-                this.page = Page::Backups;
                 cx.notify();
             }))
             .size_full()
@@ -1310,14 +1175,9 @@ impl Render for MaisonApp {
                     .text_xs()
                     .child(div().child(format!(
                         "{} matrículas · {} turmas · Ctrl+N: nova matrícula",
-                        self.service.state().entries.len(),
+                        self.service.state().registrations.len(),
                         self.service.state().classes.len()
-                    )))
-                    .child(
-                        div()
-                            .text_color(rgb(if status_ok { OK_FG } else { MUTED }))
-                            .child(status),
-                    ),
+                    ))),
             )
     }
 }
@@ -1352,17 +1212,21 @@ fn sidebar_label(text: &str) -> Div {
 
 fn student_labels(store: &Store) -> Vec<SharedString> {
     store
-        .entries
+        .registrations
         .iter()
-        .map(|e| {
-            SharedString::from(format!(
-                "{} · {} · {}",
-                e.nome,
-                e.turma,
-                e.id.chars().take(8).collect::<String>()
-            ))
-        })
+        .filter_map(|m| store.person(&m.person_id))
+        .map(person_label)
         .collect()
+}
+
+fn person_labels(store: &Store) -> Vec<SharedString> {
+    std::iter::once(SharedString::from("Novo cadastro"))
+        .chain(store.people.iter().map(person_label))
+        .collect()
+}
+
+fn person_label(p: &data::Person) -> SharedString {
+    format!("{} · {}", p.name, p.id.chars().take(8).collect::<String>()).into()
 }
 
 fn panel() -> Div {

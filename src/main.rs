@@ -8,11 +8,10 @@ use maison_admin::{business, storage};
 fn main() {
     // Composition root: nenhuma outra camada escolhe SQLite ou caminhos locais.
     let directory = storage::default_directory().expect("Diretório de dados indisponível");
-    let service = business::Service::open(
-        Box::new(storage::sqlite::SqliteRepository::new(directory.clone())),
-        Box::new(storage::local::LocalFiles::new(directory)),
-    )
-    .expect("Não foi possível abrir os dados locais. Os arquivos não foram substituídos.");
+    let repository = storage::sqlite::SqliteRepository::new(directory)
+        .expect("Não foi possível inicializar o adaptador SQLite");
+    let service = business::Service::open(Box::new(repository))
+        .expect("Não foi possível abrir os dados locais");
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {

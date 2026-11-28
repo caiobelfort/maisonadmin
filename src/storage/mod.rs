@@ -1,5 +1,5 @@
 //! Adaptadores locais. Apenas main escolhe e instancia estas implementações.
-pub mod local;
+mod entities;
 pub mod sqlite;
 
 pub fn default_directory() -> anyhow::Result<std::path::PathBuf> {

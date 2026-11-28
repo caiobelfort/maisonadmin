@@ -7,9 +7,9 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 - Janela com navegação lateral persistente e seção ativa destacada.
 - Início em **Matrículas**, com indicadores e listagem.
 - Cabeçalho de trabalho com ações de nova matrícula e exportação CSV.
-- Áreas independentes: Matrículas, Financeiro, Turmas e planos, Mensagens, Dados e backups.
+- Áreas independentes: Matrículas, Financeiro, Turmas e planos, Mensagens.
 - Área de conteúdo redimensionável com rolagem; tabelas têm rolagem horizontal.
-- Barra de status com contadores e situação do backup local.
+- Barra de status com contadores.
 - Formulários mantêm o preenchimento ao alternar entre seções.
 - Tipografia de sistema, espaçamento compacto e roxo como cor de destaque.
 
@@ -20,46 +20,33 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 | Ctrl+N | Nova matrícula |
 | Ctrl+1 | Matrículas |
 | Ctrl+2 | Financeiro |
-| Ctrl+, | Dados e backups |
 
 ## Dados e financeiro
 
-A base principal é `%APPDATA%\MaisonLumiere\dados.sqlite3`. Se houver um
-`dados.json` antigo, a primeira inicialização válida importa matrículas e turmas
-em uma transação, atribui identificadores estáveis e mantém o JSON original intacto.
-Erros de leitura interrompem a inicialização em vez de substituir os dados.
+A base é `%APPDATA%\MaisonLumiere\dados.sqlite3`. O app cria o esquema e as
+turmas de referência ao abrir um banco vazio. Não há migrações nesta fase.
+A tela de Matrículas permite exportar a listagem em CSV.
+
+A matrícula é o cadastro único da pessoa como aluna. A taxa é registrada nesse
+cadastro, sem gerar uma cobrança no financeiro. As inscrições vinculam o aluno
+às turmas; excluir uma inscrição não exclui a matrícula nem as cobranças.
+Para inscrever alguém que já está na base, selecione a pessoa existente no
+formulário, mesmo quando ela não tem CPF cadastrado.
 
 O financeiro permite cadastrar cobranças com descrição/competência, vencimento,
 valor e desconto, e registrar baixa integral com data e forma de pagamento.
 Valores financeiros são armazenados em centavos inteiros. Situações pendente,
 vencida e paga são calculadas a partir do vencimento e do pagamento.
-Matrículas com cobranças não podem ser excluídas.
+Cada cobrança guarda o aluno e a pessoa responsável por ela. A troca de
+responsável financeiro não altera cobranças já registradas.
 
 Não há emissão bancária, envio automático de WhatsApp ou sincronização entre
 computadores. A base continua local; esta versão não implementa uma base central online.
 
-## Backup no Google Drive
-
-1. Instale o [Google Drive para desktop](https://www.google.com/drive/download/) e entre na conta.
-2. Acesse **Dados e backups → Escolher pasta de backup**.
-3. Escolha uma pasta sincronizada pelo Drive, por exemplo `G:\Meu Drive\Maison`.
-
-O app grava `maison-backup-latest.json` e uma cópia por dia,
-`maison-backup-AAAA-MM-DD.json`, mantendo as últimas 30 cópias diárias.
-Os arquivos são snapshots lógicos completos do estado salvo, incluindo financeiro,
-não cópias do arquivo SQLite aberto. O app confirma a gravação local, não o upload
-na nuvem: confira a sincronização no Google Drive.
-
-Não coloque o banco SQLite ativo na pasta do Drive nem o abra simultaneamente
-em vários computadores.
-
-Em **Dados e backups** também é possível exportar e restaurar JSON.
-A restauração pede confirmação e preserva o estado anterior em
-`%APPDATA%\MaisonLumiere\antes-restauracao\<identificador>`.
-Backups da versão web continuam aceitos, mas não contêm financeiro; restaurá-los
-substitui o conjunto atual, inclusive as cobranças.
-
 ## Desenvolvimento
+
+A persistência usa SeaORM. Veja o [guia da implementação](docs/seaorm-implementation.md)
+e o [tutorial com exemplos do projeto](docs/seaorm-tutorial.md).
 
 ```sh
 cargo run

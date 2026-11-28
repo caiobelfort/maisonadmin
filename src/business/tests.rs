@@ -5,13 +5,8 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Default)]
 struct Memory {
     data: Store,
-    config: Config,
     fail_save: bool,
-    fail_backup: bool,
-    fail_config: bool,
-    fail_preserve: bool,
     writes: usize,
-    preserved: Vec<Store>,
 }
 
 #[derive(Clone)]
@@ -29,60 +24,48 @@ impl Repository for MemoryAdapter {
         Ok(())
     }
 }
-impl Files for MemoryAdapter {
-    fn load_config(&self) -> Result<Config> {
-        Ok(self.0.borrow().config.clone())
-    }
-    fn save_config(&self, config: &Config) -> Result<()> {
-        let mut memory = self.0.borrow_mut();
-        ensure!(!memory.fail_config, "Falha simulada de configuração");
-        memory.config = config.clone();
-        Ok(())
-    }
-    fn backup(&self, _: &Store, _: &Path) -> Result<()> {
-        ensure!(!self.0.borrow().fail_backup, "Drive indisponível");
-        Ok(())
-    }
-    fn preserve_before_restore(&self, data: &Store) -> Result<()> {
-        let mut memory = self.0.borrow_mut();
-        ensure!(!memory.fail_preserve, "Sem espaço para cópia");
-        memory.preserved.push(data.clone());
-        Ok(())
-    }
-    fn read_backup(&self, _: &Path) -> Result<Store> {
-        Ok(self.0.borrow().data.clone())
-    }
-    fn export(&self, _: &Path, _: &str) -> Result<()> {
-        Ok(())
-    }
-}
-
 fn fixture() -> (Service, Rc<RefCell<Memory>>) {
-    let memory = Rc::new(RefCell::new(Memory::default()));
+    let memory = Rc::new(RefCell::new(Memory {
+        data: Store {
+            classes: vec![test_class()],
+            ..Store::default()
+        },
+        ..Memory::default()
+    }));
     let adapter = MemoryAdapter(memory.clone());
-    let service = Service::open(Box::new(adapter.clone()), Box::new(adapter)).unwrap();
+    let service = Service::open(Box::new(adapter)).unwrap();
     (service, memory)
 }
 
-fn enrollment() -> Matricula {
-    let class = &Store::default().classes[0];
-    Matricula {
-        nome: "Ana".into(),
-        nascimento: "01/01/2000".into(),
+fn test_class() -> Class {
+    Class::new("Baby".into(), 220., "infantil".into())
+}
+
+fn enrollment() -> EnrollmentForm {
+    let class = &test_class();
+    EnrollmentForm {
+        name: "Ana".into(),
+        birth_date: "01/01/2000".into(),
         whatsapp: "(98) 99999-9999".into(),
-        turma: class.nome().into(),
-        plano: models::planos_da_turma(class)[0].rotulo.clone(),
-        dias: models::DIAS[0].into(),
-        pagamento: "PIX".into(),
-        contrato: true,
+        class: class.name().into(),
+        plan: models::class_plans(class)[0].label.clone(),
+        days: models::DAYS[0].into(),
+        payment_method: "PIX".into(),
+        accepted_terms: true,
         ..Default::default()
     }
+}
+
+fn enroll(service: &mut Service, ficha: EnrollmentForm) -> Result<()> {
+    let class = service.state().classes[0].id.clone();
+    service.enroll(ficha, &class, None)
 }
 
 fn charge(service: &Service) -> Charge {
     Charge {
         id: String::new(),
-        enrollment_id: service.state().entries[0].id.clone(),
+        student_id: service.state().registrations[0].person_id.clone(),
+        payer_id: String::new(),
         description: "Mensalidade".into(),
         due: chrono::Local::now().date_naive(),
         cents: 22000,
@@ -94,13 +77,15 @@ fn charge(service: &Service) -> Charge {
 #[test]
 fn full_workflow_without_sqlite_or_gui() {
     let (mut service, memory) = fixture();
-    service.enroll(enrollment()).unwrap();
-    assert!(!service.state().entries[0].id.is_empty());
+    enroll(&mut service, enrollment()).unwrap();
+    assert!(!service.state().enrollments[0].id.is_empty());
     service.toggle_status(0).unwrap();
-    assert!(service.state().entries[0].confirmada());
+    assert!(service.state().enrollment_forms()[0].is_confirmed());
     service.add_charge(charge(&service)).unwrap();
     let id = service.state().charges[0].id.clone();
-    assert!(service.remove_enrollment(0).is_err());
+    service.remove_inscription(0).unwrap();
+    assert_eq!(service.state().registrations.len(), 1);
+    assert_eq!(service.state().charges.len(), 1);
     service
         .settle_charge(&id, chrono::Local::now().date_naive(), "PIX")
         .unwrap();
@@ -127,21 +112,23 @@ fn full_workflow_without_sqlite_or_gui() {
 fn failures_do_not_publish_unpersisted_state() {
     let (mut service, memory) = fixture();
     memory.borrow_mut().fail_save = true;
-    assert!(service.enroll(enrollment()).is_err());
-    assert!(service.state().entries.is_empty());
+    assert!(enroll(&mut service, enrollment()).is_err());
+    assert!(service.state().people.is_empty());
+    assert!(service.state().registrations.is_empty());
+    assert!(service.state().enrollments.is_empty());
     memory.borrow_mut().fail_save = false;
-    service.enroll(enrollment()).unwrap();
+    enroll(&mut service, enrollment()).unwrap();
     memory.borrow_mut().fail_save = true;
     assert!(service.toggle_status(0).is_err());
-    assert!(!service.state().entries[0].confirmada());
+    assert!(!service.state().enrollment_forms()[0].is_confirmed());
     assert!(service.add_charge(charge(&service)).is_err());
     assert!(service.state().charges.is_empty());
-    assert!(service.remove_enrollment(0).is_err());
-    assert_eq!(service.state().entries.len(), 1);
+    assert!(service.remove_inscription(0).is_err());
+    assert_eq!(service.state().enrollments.len(), 1);
     let original = service.state().classes.len();
     assert!(
         service
-            .save_class(None, Turma("Nova".into(), 100., "adulto".into()))
+            .save_class(None, Class::new("Nova".into(), 100., "adulto".into()))
             .is_err()
     );
     assert!(service.delete_class(0).is_err());
@@ -149,39 +136,17 @@ fn failures_do_not_publish_unpersisted_state() {
 }
 
 #[test]
-fn backup_failure_does_not_undo_committed_payment() {
-    let (mut service, memory) = fixture();
-    service.configure_backup(Some("drive".into())).unwrap();
-    service.enroll(enrollment()).unwrap();
-    service.add_charge(charge(&service)).unwrap();
-    memory.borrow_mut().fail_backup = true;
-    let id = service.state().charges[0].id.clone();
-    service
-        .settle_charge(&id, chrono::Local::now().date_naive(), "PIX")
-        .unwrap();
-    assert!(memory.borrow().data.charges[0].payment.is_some());
-    assert!(!service.backup_status().unwrap().ok);
-    assert!(
-        service
-            .backup_status()
-            .unwrap()
-            .message
-            .contains("Drive indisponível")
-    );
-}
-
-#[test]
 fn validation_cannot_be_bypassed_by_a_different_gui() {
     let (mut service, memory) = fixture();
     let mut invalid = enrollment();
-    invalid.contrato = false;
-    assert!(service.enroll(invalid).is_err());
+    invalid.accepted_terms = false;
+    assert!(enroll(&mut service, invalid).is_err());
     let mut valid = enrollment();
-    valid.valor = 1.;
-    service.enroll(valid).unwrap();
-    assert_eq!(service.state().entries[0].valor, 220.);
+    valid.amount = 1.;
+    enroll(&mut service, valid).unwrap();
+    assert_eq!(service.state().enrollments[0].details.amount, 220.);
     let mut orphan = charge(&service);
-    orphan.enrollment_id = "missing".into();
+    orphan.student_id = "missing".into();
     assert!(service.add_charge(orphan).is_err());
     let mut invalid = charge(&service);
     invalid.discount = invalid.cents;
@@ -206,53 +171,28 @@ fn validation_cannot_be_bypassed_by_a_different_gui() {
 }
 
 #[test]
-fn restore_requires_safety_copy_and_successful_commit() {
-    let (mut service, memory) = fixture();
-    service.enroll(enrollment()).unwrap();
-    memory.borrow_mut().fail_preserve = true;
-    assert!(service.restore(Store::default()).is_err());
-    assert_eq!(service.state().entries.len(), 1);
-    memory.borrow_mut().fail_preserve = false;
-    memory.borrow_mut().fail_save = true;
-    assert!(service.restore(Store::default()).is_err());
-    assert_eq!(service.state().entries.len(), 1);
-    memory.borrow_mut().fail_save = false;
-    service.restore(Store::default()).unwrap();
-    assert!(service.state().entries.is_empty());
-    assert_eq!(memory.borrow().preserved.last().unwrap().entries.len(), 1);
-}
-
-#[test]
-fn failed_config_does_not_change_the_active_backup_folder() {
-    let (mut service, memory) = fixture();
-    service.configure_backup(Some("original".into())).unwrap();
-    memory.borrow_mut().fail_config = true;
-    assert!(service.configure_backup(Some("other".into())).is_err());
-    assert_eq!(service.config().backup_dir, Some("original".into()));
-    assert!(service.configure_backup(None).is_err());
-    assert_eq!(service.config().backup_dir, Some("original".into()));
-}
-
-#[test]
-fn class_crud_and_restore_are_storage_independent() {
+fn class_crud_is_storage_independent() {
     let (mut service, _) = fixture();
     service
-        .save_class(None, Turma("Pilates".into(), 120., "adulto".into()))
+        .save_class(None, Class::new("Pilates".into(), 120., "adulto".into()))
         .unwrap();
     let i = service.state().classes.len() - 1;
     service
-        .save_class(Some(i), Turma("Pilates 2".into(), 150., "adulto".into()))
+        .save_class(
+            Some(i),
+            Class::new("Pilates 2".into(), 150., "adulto".into()),
+        )
         .unwrap();
-    assert_eq!(service.state().classes[i].nome(), "Pilates 2");
+    assert_eq!(service.state().classes[i].name(), "Pilates 2");
     service.delete_class(i).unwrap();
-    assert_eq!(service.state().classes.len(), 6);
+    assert_eq!(service.state().classes.len(), 1);
     assert!(service.delete_class(999).is_err());
 }
 
 #[test]
 fn financial_summary_respects_due_date_and_payment() {
     let (mut service, _) = fixture();
-    service.enroll(enrollment()).unwrap();
+    enroll(&mut service, enrollment()).unwrap();
     let today = chrono::Local::now().date_naive();
     let mut overdue = charge(&service);
     overdue.due = today.pred_opt().unwrap();
@@ -279,14 +219,13 @@ fn unreadable_repository_aborts_startup_without_saving() {
             panic!("Não pode substituir um banco ilegível")
         }
     }
-    let files = MemoryAdapter(Rc::new(RefCell::new(Memory::default())));
-    assert!(Service::open(Box::new(Unreadable), Box::new(files)).is_err());
+    assert!(Service::open(Box::new(Unreadable)).is_err());
 }
 
 #[test]
 fn failed_payment_save_is_not_shown_as_paid() {
     let (mut service, memory) = fixture();
-    service.enroll(enrollment()).unwrap();
+    enroll(&mut service, enrollment()).unwrap();
     service.add_charge(charge(&service)).unwrap();
     let id = service.state().charges[0].id.clone();
     memory.borrow_mut().fail_save = true;
@@ -297,4 +236,92 @@ fn failed_payment_save_is_not_shown_as_paid() {
     );
     assert!(service.state().charges[0].payment.is_none());
     assert!(memory.borrow().data.charges[0].payment.is_none());
+}
+
+#[test]
+fn financial_responsible_becomes_student_once_independently_of_inscriptions() {
+    let (mut service, _) = fixture();
+    enroll(&mut service, enrollment()).unwrap();
+    let student = service.state().registrations[0].person_id.clone();
+    let guardian = service
+        .save_person(Person {
+            name: "Bia".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    service
+        .set_financial_responsible(&student, Some(&guardian))
+        .unwrap();
+    assert_eq!(service.state().registrations.len(), 1);
+    service.add_charge(charge(&service)).unwrap();
+    assert_eq!(service.state().charges[0].payer_id, guardian);
+
+    let class = service.state().classes[0].id.clone();
+    let f = enrollment();
+    let details = EnrollmentDetails {
+        accepted_terms: true,
+        plan: f.plan.clone(),
+        days: f.days.clone(),
+        payment_method: f.payment_method.clone(),
+        ..Default::default()
+    };
+    assert!(
+        service
+            .subscribe(&guardian, &class, details.clone())
+            .is_err()
+    );
+    service.register_student(&guardian).unwrap();
+    let m = &service.state().registrations[1];
+    assert_eq!(m.fee_cents, Some(models::REGISTRATION_FEE_CENTS));
+    let registered_at = m.registered_at.clone();
+    assert_eq!(service.state().enrollments.len(), 1);
+    service.register_student(&guardian).unwrap();
+    service.subscribe(&guardian, &class, details).unwrap();
+    service.remove_inscription(0).unwrap();
+    service.enroll(f, &class, Some(&guardian)).unwrap();
+    assert_eq!(service.state().registrations.len(), 2);
+    assert_eq!(
+        service.state().registrations[1].registered_at,
+        registered_at
+    );
+    assert_eq!(service.state().people.len(), 2);
+    assert_eq!(service.state().charges.len(), 1);
+
+    service.set_financial_responsible(&student, None).unwrap();
+    service.add_charge(charge(&service)).unwrap();
+    assert_eq!(service.state().charges[0].payer_id, guardian);
+    assert_eq!(service.state().charges[1].payer_id, student);
+}
+
+#[test]
+fn contacts_and_teacher_share_the_person_and_class_rename_preserves_links() {
+    let (mut service, _) = fixture();
+    let mut f = enrollment();
+    f.cpf = "123.456.789-00".into();
+    enroll(&mut service, f.clone()).unwrap();
+    let student = service.state().registrations[0].person_id.clone();
+    service.add_phone(&student, "98 99999-9999", false).unwrap();
+    service.add_phone(&student, "98 97777-7777", false).unwrap();
+    service.add_email(&student, "ana@example.test").unwrap();
+    service.add_email(&student, "ANA@example.test").unwrap();
+    service.add_email(&student, "second@example.test").unwrap();
+    enroll(&mut service, f).unwrap();
+    assert_eq!(service.state().registrations.len(), 1);
+    assert_eq!(service.state().phones.len(), 2);
+    assert_eq!(service.state().emails.len(), 2);
+    let class = service.state().classes[0].id.clone();
+    service.set_class_teacher(&class, Some(&student)).unwrap();
+    service
+        .save_class(
+            Some(0),
+            Class::new("Renomeada".into(), 220., "infantil".into()),
+        )
+        .unwrap();
+    assert_eq!(service.state().classes[0].id, class);
+    assert_eq!(
+        service.state().classes[0].teacher_id.as_deref(),
+        Some(student.as_str())
+    );
+    assert_eq!(service.state().enrollment_forms()[0].class, "Renomeada");
+    assert!(service.delete_class(0).is_err());
 }

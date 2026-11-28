@@ -13,7 +13,8 @@ pub struct Payment {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Charge {
     pub id: String,
-    pub enrollment_id: String,
+    pub student_id: String,
+    pub payer_id: String,
     pub description: String,
     pub due: NaiveDate,
     pub cents: i64,
@@ -28,7 +29,7 @@ impl Charge {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            !self.id.is_empty() && !self.enrollment_id.is_empty(),
+            !self.id.is_empty() && !self.student_id.is_empty() && !self.payer_id.is_empty(),
             "Identificador ausente"
         );
         ensure!(!self.description.trim().is_empty(), "Informe a descrição");
@@ -42,7 +43,7 @@ impl Charge {
                 "Pagamento deve quitar o valor líquido"
             );
             ensure!(
-                super::models::PAGAMENTOS.contains(&p.method.as_str()),
+                super::models::PAYMENT_METHODS.contains(&p.method.as_str()),
                 "Forma de pagamento inválida"
             );
         }
@@ -63,7 +64,7 @@ impl Charge {
         ensure!(self.payment.is_none(), "Cobrança já paga");
         ensure!(date <= today, "Pagamento não pode ter data futura");
         ensure!(
-            super::models::PAGAMENTOS.contains(&method),
+            super::models::PAYMENT_METHODS.contains(&method),
             "Selecione a forma de pagamento"
         );
         self.payment = Some(Payment {
@@ -125,7 +126,8 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 1, 10).unwrap();
         let mut c = Charge {
             id: "a".into(),
-            enrollment_id: "b".into(),
+            student_id: "b".into(),
+            payer_id: "b".into(),
             description: "Janeiro".into(),
             due: today.pred_opt().unwrap(),
             cents: 20000,

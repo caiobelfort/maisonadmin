@@ -1,7 +1,7 @@
 # Camadas do Maison Admin
 
-Tudo continua local. Esta organização não introduz API, nuvem, runtime async
-ou mudança de driver. O banco e o formato dos backups existentes são preservados.
+Tudo continua local. O SQLite é acessado via SeaORM, com SQLx como driver e
+Tokio restrito ao adaptador; GUI e negócio mantêm a interface síncrona.
 
 ```text
 src/
@@ -10,14 +10,15 @@ src/
   gui/
     mod.rs                telas, navegação, campos e notificações
   business/
-    mod.rs                casos de uso e contratos Repository / Files
-    models.rs             matrículas, turmas, preços e snapshot portável
+    mod.rs                casos de uso e contrato Repository
+    models.rs             pessoas, matrículas, inscrições e turmas
     finance.rs            cobranças, centavos, vencimento e baixa
     tests.rs              testes dos casos de uso com storage em memória
   storage/
     mod.rs                diretório padrão da instalação
-    sqlite.rs             SQLite, transações e migração do JSON legado
-    local.rs              configuração, importação, exportação e backups
+    sqlite.rs             acesso transacional ao SQLite via SeaORM
+    entities.rs           mapeamento SeaORM das tabelas e colunas
+    schema.sql            esquema inicial e turmas de referência
 ```
 
 ## Direção das dependências
@@ -29,16 +30,14 @@ GUI ───────────────> Negócio <──────�
                  main conecta tudo
 ```
 
-- **GUI** conhece os modelos e chama `Service`. Não conhece SQL, `rusqlite`,
-  o nome do arquivo do banco ou como gravar os dados. Diálogos de arquivo e
-  clipboard continuam aqui porque são interação com o usuário.
+- **GUI** conhece os modelos e chama `Service`. Não conhece SQL, SeaORM
+  nem o arquivo do banco. A exportação CSV e o clipboard ficam na GUI.
 - **Negócio** valida as operações e depende apenas dos contratos de storage.
-  Não importa GPUI, `rusqlite`, `dirs`, `std::fs` ou implementações de storage.
-  A serialização JSON do snapshot portável está nos modelos, não no driver SQL.
+  Não importa GPUI, SeaORM, `dirs`, `std::fs` ou implementações de storage.
 - **Storage** implementa os contratos definidos pelo negócio. Não decide se uma
   matrícula pode ser excluída ou se um pagamento pode ser registrado; aplica
   a gravação e propaga falhas.
-- **main** é o único ponto que escolhe `SqliteRepository` e `LocalFiles`.
+- **main** é o único ponto que escolhe `SqliteRepository`.
 
 ## Estado e falhas
 
@@ -49,23 +48,33 @@ transacional e só então publica o novo estado.
 Se a gravação falhar, o estado anterior permanece tanto no serviço quanto na
 interface. O formulário não é limpo para aparentar sucesso.
 
-Depois de um commit, o serviço tenta o backup automático. Se o Drive/pasta
-estiver indisponível, a operação continua salva e a falha do backup é exposta
-separadamente. Falhas de configuração não substituem a pasta ativa.
+Erros ao abrir o banco não são convertidos silenciosamente em dados padrão.
 
-A restauração valida o snapshot, exige uma cópia de segurança dos dados atuais
-e só então substitui o conjunto. Erros ao abrir banco ou configuração não são
-convertidos silenciosamente em dados padrão.
+## Modelo de dados
+
+- `pessoa` reúne os dados de identificação de pessoas físicas. Telefones e
+  e-mails são registros próprios e podem ser compartilhados por pessoas diferentes.
+- `matricula.pessoa_id` é PK e FK. A matrícula representa a primeira entrada
+  como aluno e registra a taxa única; não cria linha em `cobranca`.
+  `inscricao_turma` referencia a matrícula e a turma por ID, sem criar taxa.
+- `professor.pessoa_id` também é PK e FK. Cada turma pode ter um professor;
+  um professor pode lecionar em várias turmas. O papel não exige matrícula.
+- A matrícula pode ter um responsável geral e, separadamente, um responsável
+  financeiro padrão. A cobrança referencia o aluno e o responsável financeiro
+  separadamente em `pessoa`, preservando os vínculos históricos.
+
+## Inicialização do SQLite
+
+O app executa `src/storage/schema.sql` em uma transação apenas quando o SQLite
+não tem esquema. O script cria as tabelas e insere as turmas de referência.
+Bancos existentes não são atualizados automaticamente; não há histórico de
+migrações nesta fase de desenvolvimento.
 
 ## Contratos de storage
 
 `Repository` carrega/grava o dataset completo. Esse contrato é intencionalmente
-pequeno para a versão local; `save` precisa ser atômico. Trocar `rusqlite` por
-`sqlx` com SQLite exige implementar esse contrato e mudar a composição em main,
-não reescrever as telas ou duplicar validações.
-
-`Files` cuida da configuração e dos arquivos auxiliares. O destino de backup
-pode mudar sem alterar o repositório principal.
+pequeno para a versão local; `save` precisa ser atômico. O SeaORM fica
+no adaptador, sem reescrever as telas ou duplicar validações.
 
 **Não confundir substituição de driver com sincronização:** um PostgreSQL
 compartilhado por vários clientes exigirá autenticação, transações por operação
@@ -85,10 +94,9 @@ cargo build
 cargo fmt --all -- --check
 ```
 
-Os testes em memória cobrem cadastro, validação de preço/contrato,
-exclusão bloqueada por cobranças, baixa duplicada, resumo financeiro,
-falhas de persistência, falhas de backup/configuração e restauração segura.
+Os testes em memória cobrem cadastro, taxa única, inscrição separada, papéis,
+validação de preço/contrato, preservação de cobranças ao excluir inscrições,
+baixa duplicada, resumo financeiro e falhas de persistência.
 
-Os testes de storage usam diretórios temporários e cobrem migração uma única vez,
-reabertura do SQLite, backup/restauração, rotação de cópias, configuração inválida
-e preservação de arquivos corrompidos.
+Os testes de storage usam diretórios temporários e cobrem a criação da base,
+reabertura, chaves estrangeiras e preservação de arquivos corrompidos.

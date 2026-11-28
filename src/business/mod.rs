@@ -5,35 +5,15 @@ pub mod models;
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use finance::Charge;
-use models::{Matricula, Store, Turma};
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use models::{
+    Class, ClassEnrollment, EnrollmentDetails, EnrollmentForm, Person, Store, StudentRegistration,
+    Teacher, new_id, normalize_cpf,
+};
 
 /// Implementações devem gravar tudo ou nada e propagar erros de leitura.
 pub trait Repository {
     fn load(&self) -> Result<Store>;
     fn save(&self, state: &Store) -> Result<()>;
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Config {
-    pub backup_dir: Option<PathBuf>,
-}
-
-/// Arquivos auxiliares são separados do banco: trocar SQLite não troca backups.
-pub trait Files {
-    fn load_config(&self) -> Result<Config>;
-    fn save_config(&self, config: &Config) -> Result<()>;
-    fn backup(&self, state: &Store, dir: &Path) -> Result<()>;
-    fn preserve_before_restore(&self, state: &Store) -> Result<()>;
-    fn read_backup(&self, path: &Path) -> Result<Store>;
-    fn export(&self, path: &Path, content: &str) -> Result<()>;
-}
-
-pub struct BackupStatus {
-    pub ok: bool,
-    pub message: String,
 }
 
 #[derive(Default)]
@@ -46,38 +26,19 @@ pub struct FinancialSummary {
 /// Único ponto de mutação dos dados. Publica o estado somente após salvar.
 pub struct Service {
     repository: Box<dyn Repository>,
-    files: Box<dyn Files>,
     state: Store,
-    config: Config,
-    backup_status: Option<BackupStatus>,
 }
 
 impl Service {
-    pub fn open(repository: Box<dyn Repository>, files: Box<dyn Files>) -> Result<Self> {
+    pub fn open(repository: Box<dyn Repository>) -> Result<Self> {
         let state = repository.load()?;
         state.validate()?;
-        let config = files.load_config()?;
-        let mut service = Self {
-            repository,
-            files,
-            state,
-            config,
-            backup_status: None,
-        };
-        service.backup_now();
-        Ok(service)
+        Ok(Self { repository, state })
     }
 
     pub fn state(&self) -> &Store {
         &self.state
     }
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-    pub fn backup_status(&self) -> Option<&BackupStatus> {
-        self.backup_status.as_ref()
-    }
-
     pub fn financial_summary(&self, today: NaiveDate) -> FinancialSummary {
         let mut summary = FinancialSummary::default();
         for charge in &self.state.charges {
@@ -98,88 +59,274 @@ impl Service {
         next.validate()?;
         self.repository.save(&next)?;
         self.state = next;
-        // Falhar o backup não desfaz uma operação já gravada no banco.
-        self.backup_now();
         Ok(())
     }
 
-    pub fn enroll(&mut self, mut entry: Matricula) -> Result<()> {
-        ensure!(!entry.nome.trim().is_empty(), "Informe o nome");
-        ensure!(entry.nascimento.len() >= 10, "Informe a data de nascimento");
-        ensure!(entry.whatsapp.len() >= 14, "Informe o WhatsApp");
-        ensure!(entry.contrato, "É necessário aceitar o contrato");
+    pub fn save_person(&mut self, mut person: Person) -> Result<String> {
+        ensure!(!person.name.trim().is_empty(), "Informe o nome");
+        let new = person.id.is_empty();
+        if new {
+            person.id = new_id();
+        }
+        person.cpf = person.cpf.as_deref().and_then(normalize_cpf);
+        let id = person.id.clone();
+        self.change(move |s| {
+            if new {
+                s.people.push(person);
+            } else {
+                let current = s
+                    .people
+                    .iter_mut()
+                    .find(|p| p.id == person.id)
+                    .ok_or_else(|| anyhow::anyhow!("Pessoa indisponível"))?;
+                *current = person;
+            }
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    pub fn add_phone(&mut self, person_id: &str, number: &str, has_whatsapp: bool) -> Result<()> {
+        ensure!(!number.trim().is_empty(), "Informe o telefone");
+        self.change(|s| {
+            ensure!(s.person(person_id).is_some(), "Pessoa indisponível");
+            s.record_phone(person_id, number, has_whatsapp);
+            Ok(())
+        })
+    }
+
+    pub fn add_email(&mut self, person_id: &str, address: &str) -> Result<()> {
+        ensure!(!address.trim().is_empty(), "Informe o e-mail");
+        self.change(|s| {
+            ensure!(s.person(person_id).is_some(), "Pessoa indisponível");
+            s.email(person_id, address);
+            Ok(())
+        })
+    }
+
+    pub fn register_student(&mut self, person_id: &str) -> Result<()> {
+        if self
+            .state
+            .registrations
+            .iter()
+            .any(|m| m.person_id == person_id)
+        {
+            return Ok(());
+        }
+        self.change(|s| {
+            Self::ensure_student(s, person_id);
+            Ok(())
+        })
+    }
+
+    fn ensure_student<'a>(s: &'a mut Store, person_id: &str) -> &'a mut StudentRegistration {
+        if let Some(i) = s
+            .registrations
+            .iter()
+            .position(|m| m.person_id == person_id)
+        {
+            return &mut s.registrations[i];
+        }
+        s.registrations.push(StudentRegistration {
+            person_id: person_id.into(),
+            guardian_id: None,
+            payer_id: None,
+            registered_at: Self::timestamp(),
+            fee_cents: Some(models::REGISTRATION_FEE_CENTS),
+        });
+        s.registrations.last_mut().unwrap()
+    }
+
+    pub fn set_financial_responsible(
+        &mut self,
+        student_id: &str,
+        guardian_id: Option<&str>,
+    ) -> Result<()> {
+        self.change(|s| {
+            let m = s
+                .registrations
+                .iter_mut()
+                .find(|m| m.person_id == student_id)
+                .ok_or_else(|| anyhow::anyhow!("Matrícula indisponível"))?;
+            m.payer_id = guardian_id.map(str::to_owned);
+            Ok(())
+        })
+    }
+
+    pub fn set_class_teacher(&mut self, class_id: &str, person_id: Option<&str>) -> Result<()> {
+        self.change(|s| {
+            let class = s
+                .classes
+                .iter_mut()
+                .find(|t| t.id == class_id)
+                .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
+            if let Some(id) = person_id {
+                if !s.teachers.iter().any(|p| p.person_id == id) {
+                    s.teachers.push(Teacher {
+                        person_id: id.into(),
+                    });
+                }
+            }
+            class.teacher_id = person_id.map(str::to_owned);
+            Ok(())
+        })
+    }
+
+    /// A tela atual combina o cadastro inicial e a inscrição em uma única gravação.
+    pub fn enroll(
+        &mut self,
+        entry: EnrollmentForm,
+        class_id: &str,
+        person_id: Option<&str>,
+    ) -> Result<()> {
+        if person_id.is_none() {
+            ensure!(!entry.name.trim().is_empty(), "Informe o nome");
+            ensure!(entry.birth_date.len() >= 10, "Informe a data de nascimento");
+            ensure!(entry.whatsapp.len() >= 14, "Informe o WhatsApp");
+        }
+        let details = EnrollmentDetails {
+            plan: entry.plan,
+            days: entry.days,
+            schedule: entry.schedule,
+            payment_method: entry.payment_method,
+            notes: entry.notes,
+            accepted_terms: entry.accepted_terms,
+            image_consent: entry.image_consent,
+            ..Default::default()
+        };
+        self.change(move |s| {
+            let person_id = if let Some(id) = person_id {
+                ensure!(s.person(id).is_some(), "Pessoa indisponível");
+                id.to_owned()
+            } else if let Some(p) = s.person_by_cpf(&entry.cpf) {
+                ensure!(
+                    p.birth_date.is_empty() || p.birth_date == entry.birth_date,
+                    "O CPF já está cadastrado com outra data de nascimento"
+                );
+                p.id.clone()
+            } else {
+                let id = new_id();
+                s.people.push(Person {
+                    id: id.clone(),
+                    name: entry.name,
+                    birth_date: entry.birth_date,
+                    cpf: normalize_cpf(&entry.cpf),
+                });
+                id
+            };
+            s.record_phone(&person_id, &entry.whatsapp, true);
+            s.email(&person_id, &entry.email);
+            let m = Self::ensure_student(s, &person_id);
+            if m.guardian_id.is_none() && !entry.guardian.trim().is_empty() {
+                let id = new_id();
+                m.guardian_id = Some(id.clone());
+                s.people.push(Person {
+                    id,
+                    name: entry.guardian,
+                    ..Default::default()
+                });
+            }
+            Self::add_inscription(s, &person_id, class_id, details)
+        })
+    }
+
+    pub fn subscribe(
+        &mut self,
+        student_id: &str,
+        class_id: &str,
+        details: EnrollmentDetails,
+    ) -> Result<()> {
+        self.change(move |s| Self::add_inscription(s, student_id, class_id, details))
+    }
+
+    fn timestamp() -> String {
+        chrono::Local::now()
+            .format("%d/%m/%Y, %H:%M:%S")
+            .to_string()
+    }
+
+    fn add_inscription(
+        s: &mut Store,
+        student_id: &str,
+        class_id: &str,
+        mut details: EnrollmentDetails,
+    ) -> Result<()> {
         ensure!(
-            models::DIAS.contains(&entry.dias.as_str()),
+            s.registrations.iter().any(|m| m.person_id == student_id),
+            "Pessoa ainda não é aluna"
+        );
+        ensure!(details.accepted_terms, "É necessário aceitar o contrato");
+        ensure!(
+            models::DAYS.contains(&details.days.as_str()),
             "Selecione os dias"
         );
         ensure!(
-            models::PAGAMENTOS.contains(&entry.pagamento.as_str()),
+            models::PAYMENT_METHODS.contains(&details.payment_method.as_str()),
             "Selecione a forma de pagamento"
         );
-        let class = self
-            .state
+        let class = s
             .classes
             .iter()
-            .find(|c| c.nome() == entry.turma)
+            .find(|c| c.id == class_id)
             .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
-        let plan = models::planos_da_turma(class)
+        let plan = models::class_plans(class)
             .into_iter()
-            .find(|p| p.rotulo == entry.plano)
+            .find(|p| p.label == details.plan)
             .ok_or_else(|| anyhow::anyhow!("Plano indisponível"))?;
-        entry.valor = plan.valor;
-        entry.id = uuid::Uuid::new_v4().to_string();
-        entry.status = models::STATUS_AGUARDANDO.into();
-        entry.criado = chrono::Local::now()
-            .format("%d/%m/%Y, %H:%M:%S")
-            .to_string();
-        self.change(move |s| {
-            s.entries.insert(0, entry);
-            Ok(())
-        })
+        details.amount = plan.amount;
+        details.status = models::STATUS_PENDING.into();
+        details.created_at = Self::timestamp();
+        s.enrollments.insert(
+            0,
+            ClassEnrollment {
+                id: new_id(),
+                student_id: student_id.into(),
+                class_id: class_id.into(),
+                details,
+            },
+        );
+        Ok(())
     }
 
     pub fn toggle_status(&mut self, index: usize) -> Result<()> {
         self.change(|s| {
             let e = s
-                .entries
+                .enrollments
                 .get_mut(index)
-                .ok_or_else(|| anyhow::anyhow!("Matrícula indisponível"))?;
-            e.status = if e.confirmada() {
-                models::STATUS_AGUARDANDO
+                .ok_or_else(|| anyhow::anyhow!("Inscrição indisponível"))?;
+            e.details.status = if e.details.status == models::STATUS_CONFIRMED {
+                models::STATUS_PENDING
             } else {
-                models::STATUS_CONFIRMADA
+                models::STATUS_CONFIRMED
             }
             .into();
             Ok(())
         })
     }
 
-    pub fn remove_enrollment(&mut self, index: usize) -> Result<()> {
+    pub fn remove_inscription(&mut self, index: usize) -> Result<()> {
         self.change(|s| {
-            let e = s
-                .entries
-                .get(index)
-                .ok_or_else(|| anyhow::anyhow!("Matrícula indisponível"))?;
-            ensure!(
-                !s.charges.iter().any(|c| c.enrollment_id == e.id),
-                "Esta matrícula possui cobranças e não pode ser excluída."
-            );
-            s.entries.remove(index);
+            ensure!(index < s.enrollments.len(), "Inscrição indisponível");
+            s.enrollments.remove(index);
             Ok(())
         })
     }
 
-    pub fn save_class(&mut self, index: Option<usize>, class: Turma) -> Result<()> {
+    pub fn save_class(&mut self, index: Option<usize>, mut class: Class) -> Result<()> {
         ensure!(
-            models::CATEGORIAS.contains(&class.2.as_str()),
+            models::CATEGORIES.contains(&class.category.as_str()),
             "Categoria inválida"
         );
         self.change(move |s| {
             match index {
                 Some(i) => {
-                    *s.classes
+                    let current = s
+                        .classes
                         .get_mut(i)
-                        .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))? = class
+                        .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
+                    class.id.clone_from(&current.id);
+                    class.teacher_id.clone_from(&current.teacher_id);
+                    *current = class;
                 }
                 None => s.classes.push(class),
             }
@@ -189,19 +336,34 @@ impl Service {
 
     pub fn delete_class(&mut self, index: usize) -> Result<()> {
         self.change(|s| {
-            ensure!(index < s.classes.len(), "Turma indisponível");
+            let class = s
+                .classes
+                .get(index)
+                .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
+            ensure!(
+                !s.enrollments.iter().any(|i| i.class_id == class.id),
+                "A turma possui inscrições"
+            );
             s.classes.remove(index);
             Ok(())
         })
     }
 
     pub fn add_charge(&mut self, mut charge: Charge) -> Result<()> {
-        charge.id = uuid::Uuid::new_v4().to_string();
+        charge.id = new_id();
         ensure!(
             charge.payment.is_none(),
             "Cadastre o pagamento em uma operação separada"
         );
         self.change(move |s| {
+            if charge.payer_id.is_empty() {
+                charge.payer_id = s
+                    .registrations
+                    .iter()
+                    .find(|m| m.person_id == charge.student_id)
+                    .and_then(|m| m.payer_id.clone())
+                    .unwrap_or_else(|| charge.student_id.clone());
+            }
             s.charges.push(charge);
             Ok(())
         })
@@ -216,50 +378,6 @@ impl Service {
                 .ok_or_else(|| anyhow::anyhow!("Cobrança indisponível"))?;
             c.settle(date, method, chrono::Local::now().date_naive())
         })
-    }
-
-    pub fn read_backup(&self, path: &Path) -> Result<Store> {
-        self.files.read_backup(path)
-    }
-    pub fn export(&self, path: &Path, content: &str) -> Result<()> {
-        self.files.export(path, content)
-    }
-
-    pub fn restore(&mut self, replacement: Store) -> Result<()> {
-        replacement.validate()?;
-        self.files.preserve_before_restore(&self.state)?;
-        self.change(move |s| {
-            *s = replacement;
-            Ok(())
-        })
-    }
-
-    pub fn configure_backup(&mut self, directory: Option<PathBuf>) -> Result<()> {
-        let config = Config {
-            backup_dir: directory,
-        };
-        self.files.save_config(&config)?;
-        self.config = config;
-        self.backup_status = None;
-        self.backup_now();
-        Ok(())
-    }
-
-    pub fn backup_now(&mut self) {
-        let Some(dir) = &self.config.backup_dir else {
-            return;
-        };
-        let time = chrono::Local::now().format("%d/%m/%Y %H:%M");
-        self.backup_status = Some(match self.files.backup(&self.state, dir) {
-            Ok(()) => BackupStatus {
-                ok: true,
-                message: format!("Último backup: {time}"),
-            },
-            Err(e) => BackupStatus {
-                ok: false,
-                message: format!("Falha no backup ({time}): {e:#}"),
-            },
-        });
     }
 }
 
