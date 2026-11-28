@@ -10,7 +10,7 @@ cargo test --locked real_sqlite_enforces_references_and_persists_person_roles
 ```
 
 Abra os testes em [`src/storage/sqlite.rs`](../src/storage/sqlite.rs) e o
-mapeamento em [`src/storage/entities.rs`](../src/storage/entities.rs).
+mapeamento em [`src/storage/entities/person.rs`](../src/storage/entities/person.rs).
 
 ## 1. Comece pelo mapeamento
 
@@ -38,6 +38,8 @@ let created = person::ActiveModel {
     name: Set("Ana".into()),
     birth_date: Set(String::new()),
     cpf: Set(None),
+    email: Set(None),
+    phone: Set(None),
 }
 .insert(&tx)
 .await?;
@@ -78,20 +80,11 @@ o contrato de gravação do estado completo e insere com `exec_without_returning
 porque não precisa reler cada linha. O teste chama `rollback()` ao final;
 no fluxo de produção, `commit()` confirma a gravação.
 
-## 4. Siga uma relação
+## 4. Valide contatos e referências
 
-Em `person_phone`, `Relation::Person` declara `belongs_to`: a coluna
-`person_phone::Column::PersonId` aponta para `person::Column::Id`. A
-implementação de `Related` permite ao `ModelTrait` descobrir esse vínculo:
-
-```rust
-let owner = phone.find_related(person::Entity).one(&db).await?;
-```
-
-`phone` aqui é um `person_phone::Model` já carregado. Isso executa uma nova
-consulta pelo titular; carregar o telefone sozinho não carrega a pessoa.
-O teste `real_sqlite_enforces_references_and_persists_person_roles` verifica
-essa leitura e prova que o SQLite rejeita referências inválidas.
+O teste `real_sqlite_enforces_references_and_persists_person_roles` insere
+linhas pelo SeaORM para verificar que o SQLite rejeita contatos duplicados e
+um professor cujo `person_id` não corresponde a uma pessoa.
 
 **Exercício:** no teste de CRUD, experimente trocar `.eq("Ana")` por um nome
 que não existe e verifique `is_none()`. Em seguida, use `find_by_id` para

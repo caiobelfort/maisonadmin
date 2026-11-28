@@ -14,6 +14,8 @@ pub struct Payment {
 pub struct Charge {
     pub id: String,
     pub student_id: String,
+    pub billing_account_id: String,
+    /// Responsável na emissão, independente de transferências posteriores.
     pub payer_id: String,
     pub description: String,
     pub due: NaiveDate,
@@ -29,7 +31,10 @@ impl Charge {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            !self.id.is_empty() && !self.student_id.is_empty() && !self.payer_id.is_empty(),
+            !self.id.is_empty()
+                && !self.student_id.is_empty()
+                && !self.billing_account_id.is_empty()
+                && !self.payer_id.is_empty(),
             "Identificador ausente"
         );
         ensure!(!self.description.trim().is_empty(), "Informe a descrição");
@@ -127,6 +132,7 @@ mod tests {
         let mut c = Charge {
             id: "a".into(),
             student_id: "b".into(),
+            billing_account_id: "conta".into(),
             payer_id: "b".into(),
             description: "Janeiro".into(),
             due: today.pred_opt().unwrap(),

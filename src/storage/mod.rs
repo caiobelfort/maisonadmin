@@ -1,5 +1,6 @@
-//! Adaptadores locais. Apenas main escolhe e instancia estas implementações.
+//! Adaptadores locais. A inicialização do aplicativo escolhe o repositório.
 mod entities;
+mod migration;
 pub mod sqlite;
 
 pub fn default_directory() -> anyhow::Result<std::path::PathBuf> {

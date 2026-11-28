@@ -47,6 +47,7 @@ fn enrollment() -> EnrollmentForm {
         name: "Ana".into(),
         birth_date: "01/01/2000".into(),
         whatsapp: "(98) 99999-9999".into(),
+        email: "ana@example.test".into(),
         class: class.name().into(),
         plan: models::class_plans(class)[0].label.clone(),
         days: models::DAYS[0].into(),
@@ -65,6 +66,7 @@ fn charge(service: &Service) -> Charge {
     Charge {
         id: String::new(),
         student_id: service.state().registrations[0].person_id.clone(),
+        billing_account_id: String::new(),
         payer_id: String::new(),
         description: "Mensalidade".into(),
         due: chrono::Local::now().date_naive(),
@@ -239,21 +241,38 @@ fn failed_payment_save_is_not_shown_as_paid() {
 }
 
 #[test]
-fn financial_responsible_becomes_student_once_independently_of_inscriptions() {
+fn shared_account_tracks_members_and_preserves_issued_charges() {
     let (mut service, _) = fixture();
     enroll(&mut service, enrollment()).unwrap();
     let student = service.state().registrations[0].person_id.clone();
+    let personal = service
+        .state()
+        .billing_account_for(&student)
+        .unwrap()
+        .id
+        .clone();
     let guardian = service
         .save_person(Person {
             name: "Bia".into(),
+            email: Some("bia@example.test".into()),
+            phone: Some("98988888888".into()),
             ..Default::default()
         })
         .unwrap();
-    service
-        .set_financial_responsible(&student, Some(&guardian))
+    let shared = service
+        .create_billing_account("Família", &guardian)
         .unwrap();
+    assert!(service.assign_billing_account(&student, "missing").is_err());
+    assert!(
+        service
+            .set_billing_account_responsible(&shared, "missing")
+            .is_err()
+    );
+    service.assign_billing_account(&student, &shared).unwrap();
+    service.assign_billing_account(&guardian, &shared).unwrap();
     assert_eq!(service.state().registrations.len(), 1);
     service.add_charge(charge(&service)).unwrap();
+    assert_eq!(service.state().charges[0].billing_account_id, shared);
     assert_eq!(service.state().charges[0].payer_id, guardian);
 
     let class = service.state().classes[0].id.clone();
@@ -271,6 +290,10 @@ fn financial_responsible_becomes_student_once_independently_of_inscriptions() {
             .is_err()
     );
     service.register_student(&guardian).unwrap();
+    assert_eq!(
+        service.state().billing_account_for(&guardian).unwrap().id,
+        shared
+    );
     let m = &service.state().registrations[1];
     assert_eq!(m.fee_cents, Some(models::REGISTRATION_FEE_CENTS));
     let registered_at = m.registered_at.clone();
@@ -287,10 +310,17 @@ fn financial_responsible_becomes_student_once_independently_of_inscriptions() {
     assert_eq!(service.state().people.len(), 2);
     assert_eq!(service.state().charges.len(), 1);
 
-    service.set_financial_responsible(&student, None).unwrap();
+    service
+        .set_billing_account_responsible(&shared, &student)
+        .unwrap();
     service.add_charge(charge(&service)).unwrap();
+    service.assign_billing_account(&student, &personal).unwrap();
+    service.add_charge(charge(&service)).unwrap();
+    assert_eq!(service.state().charges[0].billing_account_id, shared);
     assert_eq!(service.state().charges[0].payer_id, guardian);
+    assert_eq!(service.state().charges[1].billing_account_id, shared);
     assert_eq!(service.state().charges[1].payer_id, student);
+    assert_eq!(service.state().charges[2].billing_account_id, personal);
 }
 
 #[test]
@@ -300,15 +330,13 @@ fn contacts_and_teacher_share_the_person_and_class_rename_preserves_links() {
     f.cpf = "123.456.789-00".into();
     enroll(&mut service, f.clone()).unwrap();
     let student = service.state().registrations[0].person_id.clone();
-    service.add_phone(&student, "98 99999-9999", false).unwrap();
-    service.add_phone(&student, "98 97777-7777", false).unwrap();
-    service.add_email(&student, "ana@example.test").unwrap();
-    service.add_email(&student, "ANA@example.test").unwrap();
-    service.add_email(&student, "second@example.test").unwrap();
+    f.email = "SECOND@example.test".into();
+    f.whatsapp = "98 97777-7777".into();
     enroll(&mut service, f).unwrap();
     assert_eq!(service.state().registrations.len(), 1);
-    assert_eq!(service.state().phones.len(), 2);
-    assert_eq!(service.state().emails.len(), 2);
+    let person = service.state().person(&student).unwrap();
+    assert_eq!(person.phone.as_deref(), Some("98977777777"));
+    assert_eq!(person.email.as_deref(), Some("second@example.test"));
     let class = service.state().classes[0].id.clone();
     service.set_class_teacher(&class, Some(&student)).unwrap();
     service
@@ -324,4 +352,60 @@ fn contacts_and_teacher_share_the_person_and_class_rename_preserves_links() {
     );
     assert_eq!(service.state().enrollment_forms()[0].class, "Renomeada");
     assert!(service.delete_class(0).is_err());
+}
+
+#[test]
+fn billing_requires_both_contacts_but_members_can_have_neither() {
+    let (mut service, _) = fixture();
+    let mut f = enrollment();
+    f.email.clear();
+    f.whatsapp.clear();
+    enroll(&mut service, f).unwrap();
+    let student = service.state().registrations[0].person_id.clone();
+    assert!(service.state().billing_account_for(&student).is_none());
+    assert!(service.add_charge(charge(&service)).is_err());
+
+    let owner = service
+        .save_person(Person {
+            name: "Bia".into(),
+            email: Some(" Bia@Example.test ".into()),
+            phone: Some("(98) 98888-8888".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    for (email, phone) in [
+        (Some("bia@example.test"), None),
+        (None, Some("98 98888 8888")),
+    ] {
+        assert!(
+            service
+                .save_person(Person {
+                    name: "Duplicado".into(),
+                    email: email.map(str::to_owned),
+                    phone: phone.map(str::to_owned),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+    }
+    assert!(service.create_billing_account("Família", &student).is_err());
+    let account = service.create_billing_account("Família", &owner).unwrap();
+    service.assign_billing_account(&student, &account).unwrap();
+    service.add_charge(charge(&service)).unwrap();
+    assert!(
+        service
+            .set_billing_account_responsible(&account, &student)
+            .is_err()
+    );
+
+    for missing_email in [true, false] {
+        let mut person = service.state().person(&owner).unwrap().clone();
+        if missing_email {
+            person.email = None;
+        } else {
+            person.phone = None;
+        }
+        assert!(service.save_person(person).is_err());
+    }
+    assert!(service.state().person(&owner).unwrap().can_manage_billing());
 }

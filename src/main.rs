@@ -1,17 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod gui;
+mod startup;
 
 use gpui_kit::*;
 use maison_admin::{business, storage};
+use startup::Installation;
 
 fn main() {
-    // Composition root: nenhuma outra camada escolhe SQLite ou caminhos locais.
-    let directory = storage::default_directory().expect("Diretório de dados indisponível");
-    let repository = storage::sqlite::SqliteRepository::new(directory)
-        .expect("Não foi possível inicializar o adaptador SQLite");
-    let service = business::Service::open(Box::new(repository))
-        .expect("Não foi possível abrir os dados locais");
+    let startup = storage::default_directory().and_then(|directory| {
+        let installation = Installation::new(directory);
+        Ok((installation.open()?, installation))
+    });
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -28,9 +28,20 @@ fn main() {
                 }),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| gui::MaisonApp::new(service, window, cx))
-            })
+            match startup {
+                Ok((Some(service), _)) => gpui_kit::open_window(options, cx, |window, cx| {
+                    cx.new(|cx| gui::MaisonApp::new(service, window, cx))
+                })
+                .map(|_| ()),
+                Ok((None, installation)) => gpui_kit::open_window(options, cx, |window, cx| {
+                    cx.new(|cx| gui::setup::Setup::new(installation, window, cx))
+                })
+                .map(|_| ()),
+                Err(error) => gpui_kit::open_window(options, cx, |_, cx| {
+                    cx.new(|_| gui::setup::StartupError(format!("{error:#}")))
+                })
+                .map(|_| ()),
+            }
             .expect("falha ao abrir a janela");
             cx.activate(true);
         });

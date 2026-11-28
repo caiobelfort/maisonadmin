@@ -17,8 +17,8 @@ src/
   storage/
     mod.rs                diretório padrão da instalação
     sqlite.rs             acesso transacional ao SQLite via SeaORM
-    entities.rs           mapeamento SeaORM das tabelas e colunas
-    schema.sql            esquema inicial e turmas de referência
+    entities/             mapeamento SeaORM, um arquivo por entidade
+    migration.rs          esquema via SeaORM Migration
 ```
 
 ## Direção das dependências
@@ -37,7 +37,9 @@ GUI ───────────────> Negócio <──────�
 - **Storage** implementa os contratos definidos pelo negócio. Não decide se uma
   matrícula pode ser excluída ou se um pagamento pode ser registrado; aplica
   a gravação e propaga falhas.
-- **main** é o único ponto que escolhe `SqliteRepository`.
+- **main** escolhe entre abrir o app, mostrar a configuração inicial ou
+  apresentar um erro. `startup.rs` guarda a configuração local e conecta o
+  `SqliteRepository` à camada de negócio.
 
 ## Estado e falhas
 
@@ -52,23 +54,31 @@ Erros ao abrir o banco não são convertidos silenciosamente em dados padrão.
 
 ## Modelo de dados
 
-- `pessoa` reúne os dados de identificação de pessoas físicas. Telefones e
-  e-mails são registros próprios e podem ser compartilhados por pessoas diferentes.
-- `matricula.pessoa_id` é PK e FK. A matrícula representa a primeira entrada
-  como aluno e registra a taxa única; não cria linha em `cobranca`.
-  `inscricao_turma` referencia a matrícula e a turma por ID, sem criar taxa.
-- `professor.pessoa_id` também é PK e FK. Cada turma pode ter um professor;
+- `person` guarda um e-mail e um telefone opcionais, ambos únicos na base.
+  O app normaliza os contatos antes de gravar.
+- `student_registration.person_id` é PK e FK. A matrícula representa a primeira
+  entrada como aluno e registra a taxa única; não cria linha em `charge`.
+  `class_enrollment` referencia a matrícula e a turma por ID, sem criar taxa.
+- `teacher.person_id` também é PK e FK. Cada turma pode ter um professor;
   um professor pode lecionar em várias turmas. O papel não exige matrícula.
-- A matrícula pode ter um responsável geral e, separadamente, um responsável
-  financeiro padrão. A cobrança referencia o aluno e o responsável financeiro
-  separadamente em `pessoa`, preservando os vínculos históricos.
+- `billing_account` tem um responsável. `billing_account_member` permite várias
+  pessoas na conta e limita cada pessoa a uma conta ativa. O responsável pela
+  conta não precisa ser participante nem ser o responsável geral na matrícula.
+  Precisa ter e-mail e telefone cadastrados. Um aluno pode se matricular sem
+  conta, mas a emissão de cobranças exige um vínculo ativo.
+  `charge` guarda o aluno, a conta e o responsável na emissão, preservando o
+  histórico quando o responsável ou o vínculo ativo muda.
 
 ## Inicialização do SQLite
 
-O app executa `src/storage/schema.sql` em uma transação apenas quando o SQLite
-não tem esquema. O script cria as tabelas e insere as turmas de referência.
-Bancos existentes não são atualizados automaticamente; não há histórico de
-migrações nesta fase de desenvolvimento.
+O app aplica migrações pendentes com `sea-orm-migration`, numa única transação
+com o registro de versão. Todas as tabelas e colunas novas usam nomes em inglês.
+Bancos novos não recebem dados iniciais. O esquema anterior não é migrado
+nem sobrescrito pelo app.
+
+O assistente só aparece se `settings.json` não existir. As turmas informadas
+pela pessoa são gravadas em uma única transação. O arquivo de configuração
+só é publicado depois que o banco abre e as turmas são gravadas com sucesso.
 
 ## Contratos de storage
 

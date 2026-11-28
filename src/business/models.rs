@@ -64,21 +64,34 @@ pub struct Person {
     pub name: String,
     pub birth_date: String,
     pub cpf: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PersonPhone {
-    pub id: String,
-    pub person_id: String,
-    pub number: String,
-    pub has_whatsapp: bool,
+impl Person {
+    pub fn can_manage_billing(&self) -> bool {
+        self.email.is_some() && self.phone.is_some()
+    }
+
+    pub(super) fn set_contacts(&mut self, email: &str, phone: &str) -> Result<()> {
+        self.email = normalize_email(email);
+        self.phone = normalize_phone(phone);
+        ensure!(
+            phone.trim().is_empty() || self.phone.is_some(),
+            "Telefone inválido"
+        );
+        Ok(())
+    }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PersonEmail {
-    pub id: String,
-    pub person_id: String,
-    pub address: String,
+fn normalize_email(email: &str) -> Option<String> {
+    let email = email.trim().to_ascii_lowercase();
+    (!email.is_empty()).then_some(email)
+}
+
+fn normalize_phone(phone: &str) -> Option<String> {
+    let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    (!digits.is_empty()).then_some(digits)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,9 +103,21 @@ pub struct Teacher {
 pub struct StudentRegistration {
     pub person_id: String,
     pub guardian_id: Option<String>,
-    pub payer_id: Option<String>,
     pub registered_at: String,
     pub fee_cents: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BillingAccount {
+    pub id: String,
+    pub name: String,
+    pub responsible_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct BillingAccountMember {
+    pub person_id: String,
+    pub account_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,11 +175,11 @@ impl EnrollmentForm {
 pub struct Store {
     pub classes: Vec<Class>,
     pub people: Vec<Person>,
-    pub phones: Vec<PersonPhone>,
-    pub emails: Vec<PersonEmail>,
     pub teachers: Vec<Teacher>,
     pub registrations: Vec<StudentRegistration>,
     pub enrollments: Vec<ClassEnrollment>,
+    pub billing_accounts: Vec<BillingAccount>,
+    pub billing_account_members: Vec<BillingAccountMember>,
     pub charges: Vec<super::finance::Charge>,
 }
 
@@ -240,46 +265,21 @@ impl Store {
         self.people.iter().find(|p| p.id == id)
     }
 
+    pub fn billing_account(&self, id: &str) -> Option<&BillingAccount> {
+        self.billing_accounts.iter().find(|a| a.id == id)
+    }
+
+    pub fn billing_account_for(&self, person_id: &str) -> Option<&BillingAccount> {
+        let member = self
+            .billing_account_members
+            .iter()
+            .find(|m| m.person_id == person_id)?;
+        self.billing_account(&member.account_id)
+    }
+
     pub(super) fn person_by_cpf(&self, cpf: &str) -> Option<&Person> {
         let cpf = normalize_cpf(cpf)?;
         self.people.iter().find(|p| p.cpf.as_deref() == Some(&cpf))
-    }
-
-    pub(super) fn record_phone(&mut self, person_id: &str, number: &str, has_whatsapp: bool) {
-        let number = number.trim();
-        if number.is_empty() {
-            return;
-        }
-        if let Some(t) = self
-            .phones
-            .iter_mut()
-            .find(|t| t.person_id == person_id && phone_key(&t.number) == phone_key(number))
-        {
-            t.has_whatsapp |= has_whatsapp;
-        } else {
-            self.phones.push(PersonPhone {
-                id: new_id(),
-                person_id: person_id.into(),
-                number: number.into(),
-                has_whatsapp,
-            });
-        }
-    }
-
-    pub(super) fn email(&mut self, person_id: &str, address: &str) {
-        let address = address.trim();
-        if !address.is_empty()
-            && !self
-                .emails
-                .iter()
-                .any(|e| e.person_id == person_id && e.address.eq_ignore_ascii_case(address))
-        {
-            self.emails.push(PersonEmail {
-                id: new_id(),
-                person_id: person_id.into(),
-                address: address.into(),
-            });
-        }
     }
 
     pub fn enrollment_forms(&self) -> Vec<EnrollmentForm> {
@@ -290,19 +290,6 @@ impl Store {
             .iter()
             .map(|m| (m.person_id.as_str(), m))
             .collect();
-        let mut phones = HashMap::<&str, &PersonPhone>::new();
-        for t in &self.phones {
-            let current = phones.entry(&t.person_id).or_insert(t);
-            if t.has_whatsapp && !current.has_whatsapp {
-                *current = t;
-            }
-        }
-        let mut emails = HashMap::new();
-        for e in &self.emails {
-            emails
-                .entry(e.person_id.as_str())
-                .or_insert(e.address.as_str());
-        }
         self.enrollments
             .iter()
             .map(|i| {
@@ -314,15 +301,8 @@ impl Store {
                     name: p.name.clone(),
                     birth_date: p.birth_date.clone(),
                     cpf: p.cpf.clone().unwrap_or_default(),
-                    whatsapp: phones
-                        .get(p.id.as_str())
-                        .map(|t| t.number.clone())
-                        .unwrap_or_default(),
-                    email: emails
-                        .get(p.id.as_str())
-                        .copied()
-                        .unwrap_or_default()
-                        .into(),
+                    whatsapp: p.phone.clone().unwrap_or_default(),
+                    email: p.email.clone().unwrap_or_default(),
                     guardian: guardian
                         .map(|id| people[id].name.clone())
                         .unwrap_or_default(),
@@ -345,6 +325,8 @@ impl Store {
     pub fn validate(&self) -> Result<()> {
         let people = ids(self.people.iter().map(|p| p.id.as_str()), "Pessoa")?;
         let mut cpfs = HashSet::new();
+        let mut phones = HashSet::new();
+        let mut emails = HashSet::new();
         for p in &self.people {
             if let Some(cpf) = &p.cpf {
                 ensure!(
@@ -352,26 +334,18 @@ impl Store {
                     "CPF inválido ou duplicado"
                 );
             }
-        }
-        ids(self.phones.iter().map(|t| t.id.as_str()), "Telefone")?;
-        ids(self.emails.iter().map(|e| e.id.as_str()), "E-mail")?;
-        let mut phones = HashSet::new();
-        for t in &self.phones {
-            ensure!(
-                people.contains(t.person_id.as_str())
-                    && !t.number.trim().is_empty()
-                    && phones.insert((&t.person_id, phone_key(&t.number))),
-                "Telefone inválido, duplicado ou sem pessoa correspondente"
-            );
-        }
-        let mut emails = HashSet::new();
-        for e in &self.emails {
-            ensure!(
-                people.contains(e.person_id.as_str())
-                    && !e.address.trim().is_empty()
-                    && emails.insert((&e.person_id, e.address.trim().to_ascii_lowercase())),
-                "E-mail inválido, duplicado ou sem pessoa correspondente"
-            );
+            if let Some(phone) = &p.phone {
+                ensure!(
+                    normalize_phone(phone).as_ref() == Some(phone) && phones.insert(phone),
+                    "Telefone inválido ou já cadastrado para outra pessoa"
+                );
+            }
+            if let Some(email) = &p.email {
+                ensure!(
+                    normalize_email(email).as_ref() == Some(email) && emails.insert(email),
+                    "E-mail inválido ou já cadastrado para outra pessoa"
+                );
+            }
         }
         let teachers = ids(
             self.teachers.iter().map(|p| p.person_id.as_str()),
@@ -384,6 +358,10 @@ impl Store {
         let classes = ids(self.classes.iter().map(|t| t.id.as_str()), "Turma")?;
         for t in &self.classes {
             ensure!(
+                CATEGORIES.contains(&t.category.as_str()),
+                "Categoria inválida"
+            );
+            ensure!(
                 !t.name.trim().is_empty() && t.amount.is_finite() && t.amount >= 0.,
                 "Turma inválida"
             );
@@ -392,6 +370,30 @@ impl Store {
                     .as_deref()
                     .is_none_or(|id| teachers.contains(id)),
                 "Turma sem professor correspondente"
+            );
+        }
+        let accounts = ids(self.billing_accounts.iter().map(|a| a.id.as_str()), "Conta")?;
+        for a in &self.billing_accounts {
+            ensure!(
+                !a.name.trim().is_empty(),
+                "Informe o nome da conta de cobrança"
+            );
+            ensure!(
+                self.person(&a.responsible_id)
+                    .is_some_and(Person::can_manage_billing),
+                "O responsável pela conta de cobrança precisa ter e-mail e telefone"
+            );
+        }
+        ids(
+            self.billing_account_members
+                .iter()
+                .map(|m| m.person_id.as_str()),
+            "Participante de conta",
+        )?;
+        for m in &self.billing_account_members {
+            ensure!(
+                people.contains(m.person_id.as_str()) && accounts.contains(m.account_id.as_str()),
+                "Vínculo sem pessoa ou conta correspondente"
             );
         }
         let registrations = ids(
@@ -403,8 +405,7 @@ impl Store {
                 people.contains(m.person_id.as_str())
                     && m.guardian_id
                         .as_deref()
-                        .is_none_or(|id| people.contains(id))
-                    && m.payer_id.as_deref().is_none_or(|id| people.contains(id)),
+                        .is_none_or(|id| people.contains(id)),
                 "Matrícula com pessoa ou responsável indisponível"
             );
             ensure!(
@@ -428,8 +429,10 @@ impl Store {
         for c in &self.charges {
             c.validate()?;
             ensure!(
-                people.contains(c.student_id.as_str()) && people.contains(c.payer_id.as_str()),
-                "Cobrança sem aluno ou responsável financeiro correspondente"
+                people.contains(c.student_id.as_str())
+                    && people.contains(c.payer_id.as_str())
+                    && accounts.contains(c.billing_account_id.as_str()),
+                "Cobrança sem aluno, conta ou responsável correspondente"
             );
         }
         Ok(())
@@ -476,10 +479,6 @@ impl Store {
         }
         out
     }
-}
-
-fn phone_key(number: &str) -> String {
-    normalize_cpf(number).unwrap_or_else(|| number.trim().to_owned())
 }
 
 fn ids<'a>(values: impl Iterator<Item = &'a str>, label: &str) -> Result<HashSet<&'a str>> {

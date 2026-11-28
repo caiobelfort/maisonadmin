@@ -1,28 +1,31 @@
 //! Adaptador SeaORM para persistência transacional no SQLite.
 use super::entities::{
-    charge, class, class_enrollment, person, person_email, person_phone, student_registration,
-    teacher,
+    billing_account, billing_account_member, charge, class, class_enrollment, person,
+    student_registration, teacher,
 };
 use crate::business::{
     Repository,
     finance::Charge,
     models::{
-        Class, ClassEnrollment, Person, PersonEmail, PersonPhone, Store, StudentRegistration,
-        Teacher,
+        BillingAccount, BillingAccountMember, Class, ClassEnrollment, Person, Store,
+        StudentRegistration, Teacher,
     },
 };
 use anyhow::Result;
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait,
-    IntoActiveModel, QueryOrder, SqlxSqliteConnector, Statement, TransactionTrait,
-    sea_query::Expr,
+    DatabaseConnection, DatabaseTransaction, EntityTrait, IntoActiveModel, QueryOrder,
+    SqlxSqliteConnector, TransactionTrait,
+    sea_query::{Alias, Expr},
     sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
+use sea_orm_migration::MigratorTrait;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::runtime::{Builder, Runtime};
+
+pub const DATABASE_FILENAME: &str = "dados.sqlite3";
 
 pub struct SqliteRepository {
     dir: PathBuf,
@@ -64,7 +67,7 @@ impl Repository for SqliteRepository {
 async fn open(dir: &Path) -> Result<DatabaseConnection> {
     std::fs::create_dir_all(dir)?;
     let options = SqliteConnectOptions::new()
-        .filename(dir.join("dados.sqlite3"))
+        .filename(dir.join(DATABASE_FILENAME))
         .create_if_missing(true)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
@@ -74,41 +77,18 @@ async fn open(dir: &Path) -> Result<DatabaseConnection> {
         .connect_with(options)
         .await?;
     let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
-    initialize(&db).await?;
-    Ok(db)
-}
-
-async fn initialize(db: &DatabaseConnection) -> Result<()> {
+    // SQLite migrations and the migration-history entry commit together.
     let tx = db.begin().await?;
-    if !has_application_schema(&tx).await? {
-        if let Err(error) = tx.execute_unprepared(include_str!("schema.sql")).await {
-            tx.rollback().await?;
-            // Outra instância pode ter inicializado a base após a leitura do catálogo.
-            if has_application_schema(db).await? {
-                return Ok(());
-            }
-            return Err(error.into());
-        }
-    }
+    super::migration::Migrator::up(&tx, None).await?;
     tx.commit().await?;
-    Ok(())
-}
-
-async fn has_application_schema(db: &impl ConnectionTrait) -> Result<bool> {
-    Ok(db
-        .query_one(Statement::from_string(
-            DbBackend::Sqlite,
-            "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1",
-        ))
-        .await?
-        .is_some())
+    Ok(db)
 }
 
 async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
     let store = Store {
         // O rowid preserva a ordem de inserção das listas sem coluna de posição.
         people: person::Entity::find()
-            .order_by_asc(Expr::cust("rowid"))
+            .order_by_asc(Expr::col(Alias::new("rowid")))
             .all(db)
             .await?
             .into_iter()
@@ -117,33 +97,12 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
                 name: p.name,
                 birth_date: p.birth_date,
                 cpf: p.cpf,
-            })
-            .collect(),
-        phones: person_phone::Entity::find()
-            .order_by_asc(Expr::cust("rowid"))
-            .all(db)
-            .await?
-            .into_iter()
-            .map(|p| PersonPhone {
-                id: p.id,
-                person_id: p.person_id,
-                number: p.number,
-                has_whatsapp: p.has_whatsapp,
-            })
-            .collect(),
-        emails: person_email::Entity::find()
-            .order_by_asc(Expr::cust("rowid"))
-            .all(db)
-            .await?
-            .into_iter()
-            .map(|e| PersonEmail {
-                id: e.id,
-                person_id: e.person_id,
-                address: e.address,
+                email: p.email,
+                phone: p.phone,
             })
             .collect(),
         teachers: teacher::Entity::find()
-            .order_by_asc(Expr::cust("rowid"))
+            .order_by_asc(Expr::col(Alias::new("rowid")))
             .all(db)
             .await?
             .into_iter()
@@ -165,14 +124,13 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
             })
             .collect(),
         registrations: student_registration::Entity::find()
-            .order_by_asc(Expr::cust("rowid"))
+            .order_by_asc(Expr::col(Alias::new("rowid")))
             .all(db)
             .await?
             .into_iter()
             .map(|r| StudentRegistration {
                 person_id: r.person_id,
                 guardian_id: r.guardian_id,
-                payer_id: r.payer_id,
                 registered_at: r.registered_at,
                 fee_cents: r.fee_cents,
             })
@@ -191,6 +149,27 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
                 })
             })
             .collect::<Result<_>>()?,
+        billing_accounts: billing_account::Entity::find()
+            .order_by_asc(Expr::col(Alias::new("rowid")))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|a| BillingAccount {
+                id: a.id,
+                name: a.name,
+                responsible_id: a.responsible_id,
+            })
+            .collect(),
+        billing_account_members: billing_account_member::Entity::find()
+            .order_by_asc(Expr::col(Alias::new("rowid")))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|m| BillingAccountMember {
+                person_id: m.person_id,
+                account_id: m.account_id,
+            })
+            .collect(),
         charges: charge::Entity::find()
             .order_by_asc(charge::Column::Due)
             .order_by_asc(charge::Column::Id)
@@ -201,6 +180,7 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
                 Ok(Charge {
                     id: c.id,
                     student_id: c.student_id,
+                    billing_account_id: c.billing_account_id,
                     payer_id: c.payer_id,
                     description: c.description,
                     due: c.due.parse()?,
@@ -218,12 +198,14 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
 async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
     // Substitui o estado inteiro, removendo dependentes antes dos pais.
     charge::Entity::delete_many().exec(db).await?;
+    billing_account_member::Entity::delete_many()
+        .exec(db)
+        .await?;
+    billing_account::Entity::delete_many().exec(db).await?;
     class_enrollment::Entity::delete_many().exec(db).await?;
     class::Entity::delete_many().exec(db).await?;
     student_registration::Entity::delete_many().exec(db).await?;
     teacher::Entity::delete_many().exec(db).await?;
-    person_phone::Entity::delete_many().exec(db).await?;
-    person_email::Entity::delete_many().exec(db).await?;
     person::Entity::delete_many().exec(db).await?;
 
     for p in &store.people {
@@ -233,31 +215,8 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
                 name: p.name.clone(),
                 birth_date: p.birth_date.clone(),
                 cpf: p.cpf.clone(),
-            }
-            .into_active_model(),
-        )
-        .exec_without_returning(db)
-        .await?;
-    }
-    for p in &store.phones {
-        person_phone::Entity::insert(
-            person_phone::Model {
-                id: p.id.clone(),
-                person_id: p.person_id.clone(),
-                number: p.number.clone(),
-                has_whatsapp: p.has_whatsapp,
-            }
-            .into_active_model(),
-        )
-        .exec_without_returning(db)
-        .await?;
-    }
-    for e in &store.emails {
-        person_email::Entity::insert(
-            person_email::Model {
-                id: e.id.clone(),
-                person_id: e.person_id.clone(),
-                address: e.address.clone(),
+                email: p.email.clone(),
+                phone: p.phone.clone(),
             }
             .into_active_model(),
         )
@@ -294,7 +253,6 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
             student_registration::Model {
                 person_id: r.person_id.clone(),
                 guardian_id: r.guardian_id.clone(),
-                payer_id: r.payer_id.clone(),
                 registered_at: r.registered_at.clone(),
                 fee_cents: r.fee_cents,
             }
@@ -317,11 +275,35 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
         .exec_without_returning(db)
         .await?;
     }
+    for a in &store.billing_accounts {
+        billing_account::Entity::insert(
+            billing_account::Model {
+                id: a.id.clone(),
+                name: a.name.clone(),
+                responsible_id: a.responsible_id.clone(),
+            }
+            .into_active_model(),
+        )
+        .exec_without_returning(db)
+        .await?;
+    }
+    for m in &store.billing_account_members {
+        billing_account_member::Entity::insert(
+            billing_account_member::Model {
+                person_id: m.person_id.clone(),
+                account_id: m.account_id.clone(),
+            }
+            .into_active_model(),
+        )
+        .exec_without_returning(db)
+        .await?;
+    }
     for c in &store.charges {
         charge::Entity::insert(
             charge::Model {
                 id: c.id.clone(),
                 student_id: c.student_id.clone(),
+                billing_account_id: c.billing_account_id.clone(),
                 payer_id: c.payer_id.clone(),
                 description: c.description.clone(),
                 due: c.due.to_string(),
@@ -341,7 +323,8 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
 mod tests {
     use super::*;
     use crate::business::{Service, models};
-    use sea_orm::{ActiveModelTrait, ColumnTrait, ModelTrait, QueryFilter, Set};
+    use sea_orm::{ActiveModelTrait, ColumnTrait, QueryFilter, Set};
+    use sea_orm_migration::prelude::{ColumnDef, SchemaManager, Table};
 
     struct Fixture(PathBuf);
 
@@ -361,27 +344,31 @@ mod tests {
         }
     }
 
+    fn test_class() -> Class {
+        Class::new("Turma de teste".into(), 220., "infantil".into())
+    }
+
     #[test]
     fn real_sqlite_enforces_references_and_persists_person_roles() {
         let dir = Fixture::new();
         let repo = dir.repository();
         let mut service = Service::open(Box::new(repo)).unwrap();
+        service.save_class(None, test_class()).unwrap();
         let id = service
             .save_person(Person {
                 name: "Ana".into(),
+                email: Some(" ANA@example.test ".into()),
+                phone: Some("(98) 99999-9999".into()),
                 ..Default::default()
             })
             .unwrap();
         let class = service.state().classes[0].id.clone();
         service.set_class_teacher(&class, Some(&id)).unwrap();
         service.register_student(&id).unwrap();
-        service.add_phone(&id, "98 99999-9999", true).unwrap();
-        service.add_phone(&id, "98 98888-8888", false).unwrap();
-        service.add_email(&id, "ana@example.test").unwrap();
         let store = dir.repository().load().unwrap();
         assert_eq!(store.classes[0].teacher_id.as_deref(), Some(id.as_str()));
-        assert_eq!(store.phones.len(), 2);
-        assert_eq!(store.emails.len(), 1);
+        assert_eq!(store.people[0].phone.as_deref(), Some("98999999999"));
+        assert_eq!(store.people[0].email.as_deref(), Some("ana@example.test"));
         assert_eq!(
             store.registrations[0].fee_cents,
             Some(models::REGISTRATION_FEE_CENTS)
@@ -390,19 +377,22 @@ mod tests {
         let repo = dir.repository();
         repo.runtime.block_on(async {
             let db = open(&dir.0).await.unwrap();
-            let phone = person_phone::Entity::find()
-                .order_by_asc(Expr::cust("rowid"))
-                .one(&db)
-                .await
-                .unwrap()
-                .unwrap();
-            let owner = phone
-                .find_related(person::Entity)
-                .one(&db)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(owner.id, id);
+            for (email, phone) in [
+                (Some("ana@example.test"), None),
+                (Some("ANA@example.test"), None),
+                (None, Some("98999999999")),
+                (None, Some("(98) 99999-9999")),
+            ] {
+                let duplicate = person::ActiveModel {
+                    id: Set("duplicate".into()),
+                    name: Set("Outra pessoa".into()),
+                    birth_date: Set(String::new()),
+                    cpf: Set(None),
+                    email: Set(email.map(str::to_owned)),
+                    phone: Set(phone.map(str::to_owned)),
+                };
+                assert!(duplicate.insert(&db).await.is_err());
+            }
             assert!(
                 teacher::Entity::insert(teacher::ActiveModel {
                     person_id: Set("missing".into())
@@ -415,7 +405,6 @@ mod tests {
                 student_registration::Entity::insert(student_registration::ActiveModel {
                     person_id: Set(id.clone()),
                     guardian_id: Set(None),
-                    payer_id: Set(None),
                     registered_at: Set(String::new()),
                     fee_cents: Set(Some(5000)),
                 })
@@ -440,6 +429,7 @@ mod tests {
     fn seaorm_round_trips_an_enrollment_and_a_paid_charge() {
         let dir = Fixture::new();
         let mut service = Service::open(Box::new(dir.repository())).unwrap();
+        service.save_class(None, test_class()).unwrap();
         let student_id = service
             .save_person(Person {
                 name: "Ana".into(),
@@ -449,6 +439,8 @@ mod tests {
         let payer_id = service
             .save_person(Person {
                 name: "Bia".into(),
+                email: Some("bia@example.test".into()),
+                phone: Some("98988888888".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -456,9 +448,13 @@ mod tests {
         let class_id = class.id.clone();
         let plan = models::class_plans(class)[0].label.clone();
         service.register_student(&student_id).unwrap();
-        service
-            .set_financial_responsible(&student_id, Some(&payer_id))
+        let account = service
+            .create_billing_account("Família", &payer_id)
             .unwrap();
+        service
+            .assign_billing_account(&student_id, &account)
+            .unwrap();
+        service.assign_billing_account(&payer_id, &account).unwrap();
         service
             .subscribe(
                 &student_id,
@@ -477,6 +473,7 @@ mod tests {
             .add_charge(Charge {
                 id: String::new(),
                 student_id: student_id.clone(),
+                billing_account_id: String::new(),
                 payer_id: String::new(),
                 description: "Mensalidade".into(),
                 due: today,
@@ -492,6 +489,12 @@ mod tests {
         assert_eq!(reopened.enrollments[0].student_id, student_id);
         assert_eq!(reopened.enrollments[0].class_id, class_id);
         assert_eq!(reopened.enrollments[0].details.plan, plan);
+        assert_eq!(reopened.billing_account_for(&payer_id).unwrap().id, account);
+        assert_eq!(
+            reopened.billing_account_for(&student_id).unwrap().id,
+            account
+        );
+        assert_eq!(reopened.charges[0].billing_account_id, account);
         assert_eq!(reopened.charges[0].payer_id, payer_id);
         assert_eq!(reopened.charges[0].due, today);
         assert_eq!(reopened.charges[0].payment.as_ref().unwrap().cents, 20000);
@@ -502,23 +505,33 @@ mod tests {
         let dir = Fixture::new();
         let repo = dir.repository();
         let mut store = repo.load().unwrap();
+        store.classes.push(test_class());
+        repo.save(&store).unwrap();
         repo.runtime.block_on(async {
             let db = open(&dir.0).await.unwrap();
             // Falha depois dos DELETEs, mesmo com um snapshot válido no domínio.
-            db.execute_unprepared(
-                "CREATE TRIGGER reject_class BEFORE INSERT ON turma
-                 WHEN NEW.nome = 'Bloqueada'
-                 BEGIN SELECT RAISE(ABORT, 'insert rejected'); END;",
-            )
-            .await
-            .unwrap();
+            SchemaManager::new(&db)
+                .alter_table(
+                    Table::alter()
+                        .table(class::Entity)
+                        .add_column(
+                            ColumnDef::new(Alias::new("test_guard"))
+                                .integer()
+                                .not_null()
+                                .default(0)
+                                .check(Expr::col(class::Column::Name).ne("Bloqueada")),
+                        )
+                        .take(),
+                )
+                .await
+                .unwrap();
             db.close().await.unwrap();
         });
         store.classes[0].name = "Bloqueada".into();
         assert!(repo.save(&store).is_err());
         let reopened = repo.load().unwrap();
-        assert_eq!(reopened.classes.len(), 6);
-        assert_eq!(reopened.classes[0].name, "Baby");
+        assert_eq!(reopened.classes.len(), 1);
+        assert_eq!(reopened.classes[0].name, "Turma de teste");
     }
 
     #[test]
@@ -533,6 +546,8 @@ mod tests {
                 name: Set("Ana".into()),
                 birth_date: Set(String::new()),
                 cpf: Set(None),
+                email: Set(None),
+                phone: Set(None),
             }
             .insert(&tx)
             .await
@@ -577,32 +592,61 @@ mod tests {
     }
 
     #[test]
-    fn initializes_and_seeds_a_fresh_database_only_once() {
+    fn old_schema_is_not_overwritten() {
+        let dir = Fixture::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let repo = dir.repository();
+        repo.runtime.block_on(async {
+            let options = SqliteConnectOptions::new()
+                .filename(dir.0.join("dados.sqlite3"))
+                .create_if_missing(true);
+            let pool = SqlitePoolOptions::new()
+                .connect_with(options)
+                .await
+                .unwrap();
+            let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
+            let schema = SchemaManager::new(&db);
+            schema
+                .create_table(
+                    Table::create()
+                        .table(Alias::new("pessoa"))
+                        .col(ColumnDef::new(Alias::new("id")).text().primary_key())
+                        .take(),
+                )
+                .await
+                .unwrap();
+            let error = open(&dir.0).await.unwrap_err();
+            assert!(error.to_string().contains("Esquema anterior não suportado"));
+            assert!(schema.has_table("pessoa").await.unwrap());
+            assert!(!schema.has_table("person").await.unwrap());
+        });
+    }
+
+    #[test]
+    fn initializes_a_fresh_database_without_seed_data() {
         let dir = Fixture::new();
         let repo = dir.repository();
-        let mut store = repo.load().unwrap();
+        let store = repo.load().unwrap();
         assert!(store.people.is_empty());
-        assert_eq!(store.classes.len(), 6);
-        assert_eq!(store.classes[0].name, "Baby");
-        store.classes.clear();
-        repo.save(&store).unwrap();
+        assert!(store.classes.is_empty());
+        assert!(store.billing_accounts.is_empty());
+        assert!(store.charges.is_empty());
         assert!(repo.load().unwrap().classes.is_empty());
     }
 
     #[test]
-    fn fresh_database_has_no_migration_history() {
+    fn fresh_database_records_the_seaorm_migration() {
         let dir = Fixture::new();
         let repo = dir.repository();
         repo.runtime.block_on(async {
             let db = open(&dir.0).await.unwrap();
-            let history = db
-                .query_one(Statement::from_string(
-                    DbBackend::Sqlite,
-                    "SELECT 1 FROM sqlite_schema WHERE name = '_sqlx_migrations'",
-                ))
+            let applied = super::super::migration::Migrator::get_applied_migrations(&db)
                 .await
                 .unwrap();
-            assert!(history.is_none());
+            assert_eq!(applied.len(), 1);
+            let schema = SchemaManager::new(&db);
+            assert!(schema.has_table("billing_account").await.unwrap());
+            assert!(!schema.has_table("pessoa").await.unwrap());
             db.close().await.unwrap();
         });
     }

@@ -1,5 +1,7 @@
 //! Backoffice desktop: navegação persistente e áreas de trabalho independentes.
 
+pub mod setup;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -85,7 +87,7 @@ impl Page {
         match self {
             Self::Enrollments => "Consulte os cadastros e acompanhe a confirmação das vagas.",
             Self::NewEnrollment => "Cadastre os dados da aluna e as condições da matrícula.",
-            Self::Finance => "Gerencie cobranças e registre os pagamentos recebidos.",
+            Self::Finance => "Gerencie contas de cobrança, mensalidades e pagamentos.",
             Self::Classes => "Organize as modalidades disponíveis para matrícula.",
             Self::Messages => "Prepare os lembretes enviados pela secretaria.",
         }
@@ -153,6 +155,14 @@ fn value(input: &Entity<InputState>, cx: &App) -> String {
 
 struct FinanceForm {
     student: Sel,
+    contact_person: Sel,
+    contact_name: Entity<InputState>,
+    contact_email: Entity<InputState>,
+    contact_phone: Entity<InputState>,
+    account: Sel,
+    account_name: Entity<InputState>,
+    account_owner: Sel,
+    account_person: Sel,
     description: Entity<InputState>,
     due: Entity<InputState>,
     amount: Entity<InputState>,
@@ -164,8 +174,17 @@ struct FinanceForm {
 impl MaisonApp {
     pub fn new(service: Service, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = service.state();
+        let people: Vec<_> = store.people.iter().map(person_label).collect();
         let finance = FinanceForm {
-            student: select(window, cx, student_labels(&store)),
+            student: select(window, cx, student_labels(store)),
+            contact_person: select(window, cx, person_labels(store)),
+            contact_name: input(window, cx, ""),
+            contact_email: input(window, cx, ""),
+            contact_phone: input(window, cx, ""),
+            account: select(window, cx, account_labels(store)),
+            account_name: input(window, cx, "Ex.: Família Silva"),
+            account_owner: select(window, cx, people.clone()),
+            account_person: select(window, cx, people),
             description: input(window, cx, "Mensalidade — 01/2026"),
             due: masked(window, cx, "99/99/9999"),
             amount: input(window, cx, "200,00"),
@@ -187,7 +206,7 @@ impl MaisonApp {
             name: input(window, cx, ""),
             birth_date: masked(window, cx, "99/99/9999"),
             cpf: masked(window, cx, "999.999.999-99"),
-            whatsapp: masked(window, cx, "(99) 99999-9999"),
+            whatsapp: input(window, cx, "(99) 99999-9999"),
             email: input(window, cx, ""),
             guardian: input(window, cx, ""),
             schedule: input(window, cx, "Ex.: turma das 17h"),
@@ -222,7 +241,21 @@ impl MaisonApp {
             cx.subscribe_in(&form.plan, window, |_, _, _: &SelectEvent<Items>, _, cx| {
                 cx.notify()
             }),
-        ];
+            cx.subscribe_in(
+                &finance.contact_person,
+                window,
+                |this, _, _: &SelectEvent<Items>, window, cx| this.load_contact_fields(window, cx),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            [&finance.account, &finance.account_person, &finance.student].map(|picker| {
+                cx.subscribe_in(picker, window, |_, _, _: &SelectEvent<Items>, _, cx| {
+                    cx.notify()
+                })
+            }),
+        )
+        .collect();
 
         let this = Self {
             focus_handle: cx.focus_handle(),
@@ -263,6 +296,28 @@ impl MaisonApp {
             s.set_items(SearchableVec::new(items), window, cx);
             s.set_selected_index(None, window, cx);
         });
+        let people: Vec<_> = self
+            .service
+            .state()
+            .people
+            .iter()
+            .map(person_label)
+            .collect();
+        for (picker, items) in [
+            (
+                &self.finance.contact_person,
+                person_labels(self.service.state()),
+            ),
+            (&self.finance.account, account_labels(self.service.state())),
+            (&self.finance.account_owner, people.clone()),
+            (&self.finance.account_person, people),
+        ] {
+            let selection = selected(picker, cx).map(IndexPath::new);
+            picker.update(cx, |s, cx| {
+                s.set_items(SearchableVec::new(items), window, cx);
+                s.set_selected_index(selection, window, cx);
+            });
+        }
         cx.notify();
         true
     }
@@ -520,6 +575,199 @@ impl MaisonApp {
 
     // ---------- views ----------
 
+    fn contact_person(&self, cx: &App) -> Option<&data::Person> {
+        let label = self.finance.contact_person.read(cx).selected_value()?;
+        self.service
+            .state()
+            .people
+            .iter()
+            .find(|p| person_label(p) == *label)
+    }
+
+    fn load_contact_fields(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let person = self.contact_person(cx);
+        for (field, value) in [
+            (&self.finance.contact_name, person.map(|p| p.name.as_str())),
+            (
+                &self.finance.contact_email,
+                person.and_then(|p| p.email.as_deref()),
+            ),
+            (
+                &self.finance.contact_phone,
+                person.and_then(|p| p.phone.as_deref()),
+            ),
+        ] {
+            field.update(cx, |s, cx| {
+                s.set_value(value.unwrap_or_default(), window, cx)
+            });
+        }
+    }
+
+    fn save_billing_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut person = self.contact_person(cx).cloned().unwrap_or_default();
+        person.name = value(&self.finance.contact_name, cx);
+        person.email = Some(value(&self.finance.contact_email, cx));
+        person.phone = Some(value(&self.finance.contact_phone, cx));
+        match self.service.save_person(person) {
+            Ok(id) => {
+                self.completed(Ok(()), window, cx);
+                let index = self.service.state().people.iter().position(|p| p.id == id);
+                self.finance.contact_person.update(cx, |s, cx| {
+                    s.set_selected_index(index.map(|i| IndexPath::new(i + 1)), window, cx)
+                });
+                self.load_contact_fields(window, cx);
+                window.push_notification(Notification::success("Pessoa salva."), cx);
+            }
+            Err(error) => {
+                self.completed(Err(error), window, cx);
+            }
+        }
+    }
+
+    fn render_billing_contacts(&self, cx: &Context<Self>) -> impl IntoElement {
+        panel()
+            .child(h3("Cadastro e contatos"))
+            .child(muted(
+                "O responsável por uma conta de cobrança precisa ter e-mail e telefone.",
+            ))
+            .child(field(
+                "Pessoa",
+                Select::new(&self.finance.contact_person).placeholder("Novo cadastro"),
+            ))
+            .child(
+                grid()
+                    .child(field("Nome", Input::new(&self.finance.contact_name)))
+                    .child(field("E-mail", Input::new(&self.finance.contact_email)))
+                    .child(field("Telefone", Input::new(&self.finance.contact_phone))),
+            )
+            .child(
+                h_flex().child(
+                    Button::new("save-billing-contact")
+                        .label("Salvar pessoa")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.save_billing_contact(window, cx)
+                            }),
+                        ),
+                ),
+            )
+    }
+
+    fn create_billing_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = (|| {
+            let owner = selected(&self.finance.account_owner, cx)
+                .and_then(|i| self.service.state().people.get(i))
+                .ok_or_else(|| anyhow::anyhow!("Selecione o responsável pela nova conta"))?
+                .id
+                .clone();
+            self.service
+                .create_billing_account(&value(&self.finance.account_name, cx), &owner)
+        })();
+        match result {
+            Ok(id) => {
+                self.completed(Ok(()), window, cx);
+                let index = self
+                    .service
+                    .state()
+                    .billing_accounts
+                    .iter()
+                    .position(|a| a.id == id);
+                self.finance.account.update(cx, |s, cx| {
+                    s.set_selected_index(index.map(IndexPath::new), window, cx)
+                });
+                self.finance
+                    .account_name
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.finance
+                    .account_owner
+                    .update(cx, |s, cx| s.set_selected_index(None, window, cx));
+                window.push_notification(Notification::success("Conta de cobrança criada."), cx);
+            }
+            Err(error) => {
+                self.completed(Err(error), window, cx);
+            }
+        }
+    }
+
+    fn update_billing_account(
+        &mut self,
+        change_responsible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = (|| {
+            let state = self.service.state();
+            let account = selected(&self.finance.account, cx)
+                .and_then(|i| state.billing_accounts.get(i))
+                .ok_or_else(|| anyhow::anyhow!("Selecione a conta de cobrança"))?
+                .id
+                .clone();
+            let person = selected(&self.finance.account_person, cx)
+                .and_then(|i| state.people.get(i))
+                .ok_or_else(|| anyhow::anyhow!("Selecione a pessoa"))?
+                .id
+                .clone();
+            if change_responsible {
+                self.service
+                    .set_billing_account_responsible(&account, &person)
+            } else {
+                self.service.assign_billing_account(&person, &account)
+            }
+        })();
+        if self.completed(result, window, cx) {
+            self.finance
+                .account_person
+                .update(cx, |s, cx| s.set_selected_index(None, window, cx));
+            window.push_notification(Notification::success("Conta de cobrança atualizada."), cx);
+        }
+    }
+
+    fn render_billing_accounts(&self, cx: &Context<Self>) -> impl IntoElement {
+        let state = self.service.state();
+        let account =
+            selected(&self.finance.account, cx).and_then(|i| state.billing_accounts.get(i));
+        let person_account = selected(&self.finance.account_person, cx)
+            .and_then(|i| state.people.get(i))
+            .and_then(|p| state.billing_account_for(&p.id));
+        panel()
+            .child(h3("Contas de cobrança"))
+            .child(muted("Uma conta tem um responsável e pode reunir várias pessoas. Mudanças valem apenas para novas cobranças."))
+            .child(
+                grid()
+                    .child(field("Nome da nova conta", Input::new(&self.finance.account_name)))
+                    .child(field("Responsável pela nova conta", Select::new(&self.finance.account_owner).placeholder("Selecione"))),
+            )
+            .child(h_flex().child(
+                Button::new("create-billing-account")
+                    .label("Criar conta")
+                    .on_click(cx.listener(|this, _, window, cx| this.create_billing_account(window, cx))),
+            ))
+            .child(field("Conta para gerenciar", Select::new(&self.finance.account).placeholder("Selecione")))
+            .when_some(account, |this, account| {
+                let owner = state.person(&account.responsible_id).map(|p| p.name.as_str()).unwrap_or("Indisponível");
+                let members: Vec<_> = state.billing_account_members.iter()
+                    .filter(|m| m.account_id == account.id)
+                    .filter_map(|m| state.person(&m.person_id))
+                    .map(|p| p.name.as_str())
+                    .collect();
+                this.child(small(format!("Responsável: {owner}")))
+                    .child(small(if members.is_empty() {
+                        "Nenhum participante".into()
+                    } else {
+                        format!("Participantes: {}", members.join(", "))
+                    }))
+                    .child(field("Pessoa", Select::new(&self.finance.account_person).placeholder("Selecione")))
+                    .when_some(person_account, |this, current| this.child(small(format!("Conta atual da pessoa: {}", current.name))))
+                    .child(h_flex().gap_2().flex_wrap()
+                        .child(Button::new("assign-billing-account")
+                            .label("Vincular ou mover participante")
+                            .on_click(cx.listener(|this, _, window, cx| this.update_billing_account(false, window, cx))))
+                        .child(Button::new("change-billing-account-owner")
+                            .label("Definir como responsável")
+                            .on_click(cx.listener(|this, _, window, cx| this.update_billing_account(true, window, cx)))))
+            })
+    }
+
     fn add_charge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = (|| -> anyhow::Result<crate::business::finance::Charge> {
             let student = selected(&self.finance.student, cx)
@@ -530,6 +778,7 @@ impl MaisonApp {
             let charge = crate::business::finance::Charge {
                 id: String::new(),
                 student_id: student.person_id.clone(),
+                billing_account_id: String::new(),
                 payer_id: String::new(),
                 description: value(&self.finance.description, cx),
                 due,
@@ -586,14 +835,17 @@ impl MaisonApp {
         use crate::business::finance::brl;
         let today = chrono::Local::now().date_naive();
         let summary = self.service.financial_summary(today);
-        let rows = self.service.state().charges.iter().rev().map(|c| {
-            let name = self
-                .service
-                .state()
+        let state = self.service.state();
+        let student_account = selected(&self.finance.student, cx)
+            .and_then(|i| state.registrations.get(i))
+            .map(|m| state.billing_account_for(&m.person_id));
+        let rows = state.charges.iter().rev().map(|c| {
+            let name = state
                 .person(&c.student_id)
                 .map(|e| e.name.as_str())
                 .unwrap_or("Aluno indisponível");
-            let payer = self.service.state().person(&c.payer_id);
+            let payer = state.person(&c.payer_id);
+            let account = state.billing_account(&c.billing_account_id);
             let id = c.id.clone();
             h_flex()
                 .items_start()
@@ -607,8 +859,11 @@ impl MaisonApp {
                         .flex_shrink_0()
                         .child(name.to_owned())
                         .child(small(c.description.clone()))
-                        .when_some(payer.filter(|_| c.student_id != c.payer_id), |this, p| {
-                            this.child(small(format!("Responsável financeiro: {}", p.name)))
+                        .when_some(account, |this, a| {
+                            this.child(small(format!("Conta: {}", a.name)))
+                        })
+                        .when_some(payer, |this, p| {
+                            this.child(small(format!("Responsável na emissão: {}", p.name)))
                         }),
                 )
                 .child(
@@ -666,6 +921,8 @@ impl MaisonApp {
                     .child(metric(brl(summary.pending), "A vencer"))
                     .child(metric(brl(summary.overdue), "Vencido")),
             )
+            .child(self.render_billing_contacts(cx))
+            .child(self.render_billing_accounts(cx))
             .child(
                 panel()
                     .child(h3("Nova cobrança / mensalidade"))
@@ -673,6 +930,12 @@ impl MaisonApp {
                         "Aluno",
                         Select::new(&self.finance.student).placeholder("Selecione"),
                     ))
+                    .when_some(student_account, |this, account| {
+                        this.child(small(match account {
+                            Some(account) => format!("Conta da cobrança: {}", account.name),
+                            None => "Vincule o aluno a uma conta antes de cobrar.".into(),
+                        }))
+                    })
                     .child(field(
                         "Descrição / competência",
                         Input::new(&self.finance.description),
@@ -773,7 +1036,7 @@ impl MaisonApp {
                 .child(field("Nome completo *", Input::new(&f.name)))
                 .child(field("Data de nascimento *", Input::new(&f.birth_date)))
                 .child(field("CPF", Input::new(&f.cpf)))
-                .child(field("WhatsApp *", Input::new(&f.whatsapp)))
+                .child(field("Telefone", Input::new(&f.whatsapp)))
                 .child(field("E-mail", Input::new(&f.email)))
                 .child(field("Responsável (se menor)", Input::new(&f.guardian)))))
             .child(field("Modalidade / turma *", Select::new(&f.class).placeholder("Selecione")))
@@ -1222,6 +1485,14 @@ fn student_labels(store: &Store) -> Vec<SharedString> {
 fn person_labels(store: &Store) -> Vec<SharedString> {
     std::iter::once(SharedString::from("Novo cadastro"))
         .chain(store.people.iter().map(person_label))
+        .collect()
+}
+
+fn account_labels(store: &Store) -> Vec<SharedString> {
+    store
+        .billing_accounts
+        .iter()
+        .map(|a| format!("{} · {}", a.name, a.id.chars().take(8).collect::<String>()).into())
         .collect()
 }
 

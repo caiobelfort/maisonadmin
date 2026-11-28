@@ -6,8 +6,8 @@ use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use finance::Charge;
 use models::{
-    Class, ClassEnrollment, EnrollmentDetails, EnrollmentForm, Person, Store, StudentRegistration,
-    Teacher, new_id, normalize_cpf,
+    BillingAccount, BillingAccountMember, Class, ClassEnrollment, EnrollmentDetails,
+    EnrollmentForm, Person, Store, StudentRegistration, Teacher, new_id, normalize_cpf,
 };
 
 /// Implementações devem gravar tudo ou nada e propagar erros de leitura.
@@ -69,6 +69,9 @@ impl Service {
             person.id = new_id();
         }
         person.cpf = person.cpf.as_deref().and_then(normalize_cpf);
+        let email = person.email.take().unwrap_or_default();
+        let phone = person.phone.take().unwrap_or_default();
+        person.set_contacts(&email, &phone)?;
         let id = person.id.clone();
         self.change(move |s| {
             if new {
@@ -86,24 +89,6 @@ impl Service {
         Ok(id)
     }
 
-    pub fn add_phone(&mut self, person_id: &str, number: &str, has_whatsapp: bool) -> Result<()> {
-        ensure!(!number.trim().is_empty(), "Informe o telefone");
-        self.change(|s| {
-            ensure!(s.person(person_id).is_some(), "Pessoa indisponível");
-            s.record_phone(person_id, number, has_whatsapp);
-            Ok(())
-        })
-    }
-
-    pub fn add_email(&mut self, person_id: &str, address: &str) -> Result<()> {
-        ensure!(!address.trim().is_empty(), "Informe o e-mail");
-        self.change(|s| {
-            ensure!(s.person(person_id).is_some(), "Pessoa indisponível");
-            s.email(person_id, address);
-            Ok(())
-        })
-    }
-
     pub fn register_student(&mut self, person_id: &str) -> Result<()> {
         if self
             .state
@@ -114,41 +99,89 @@ impl Service {
             return Ok(());
         }
         self.change(|s| {
-            Self::ensure_student(s, person_id);
+            Self::ensure_student(s, person_id)?;
             Ok(())
         })
     }
 
-    fn ensure_student<'a>(s: &'a mut Store, person_id: &str) -> &'a mut StudentRegistration {
+    fn ensure_student<'a>(
+        s: &'a mut Store,
+        person_id: &str,
+    ) -> Result<&'a mut StudentRegistration> {
         if let Some(i) = s
             .registrations
             .iter()
             .position(|m| m.person_id == person_id)
         {
-            return &mut s.registrations[i];
+            return Ok(&mut s.registrations[i]);
+        }
+        let person = s
+            .person(person_id)
+            .ok_or_else(|| anyhow::anyhow!("Pessoa indisponível"))?;
+        if person.can_manage_billing() && s.billing_account_for(person_id).is_none() {
+            let account_id = new_id();
+            s.billing_accounts.push(BillingAccount {
+                id: account_id.clone(),
+                name: person.name.clone(),
+                responsible_id: person_id.into(),
+            });
+            s.billing_account_members.push(BillingAccountMember {
+                person_id: person_id.into(),
+                account_id,
+            });
         }
         s.registrations.push(StudentRegistration {
             person_id: person_id.into(),
             guardian_id: None,
-            payer_id: None,
             registered_at: Self::timestamp(),
             fee_cents: Some(models::REGISTRATION_FEE_CENTS),
         });
-        s.registrations.last_mut().unwrap()
+        Ok(s.registrations.last_mut().unwrap())
     }
 
-    pub fn set_financial_responsible(
+    pub fn create_billing_account(&mut self, name: &str, responsible_id: &str) -> Result<String> {
+        let id = new_id();
+        self.change(|s| {
+            s.billing_accounts.push(BillingAccount {
+                id: id.clone(),
+                name: name.trim().into(),
+                responsible_id: responsible_id.into(),
+            });
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    pub fn set_billing_account_responsible(
         &mut self,
-        student_id: &str,
-        guardian_id: Option<&str>,
+        account_id: &str,
+        person_id: &str,
     ) -> Result<()> {
         self.change(|s| {
-            let m = s
-                .registrations
+            let account = s
+                .billing_accounts
                 .iter_mut()
-                .find(|m| m.person_id == student_id)
-                .ok_or_else(|| anyhow::anyhow!("Matrícula indisponível"))?;
-            m.payer_id = guardian_id.map(str::to_owned);
+                .find(|a| a.id == account_id)
+                .ok_or_else(|| anyhow::anyhow!("Conta de cobrança indisponível"))?;
+            account.responsible_id = person_id.into();
+            Ok(())
+        })
+    }
+
+    pub fn assign_billing_account(&mut self, person_id: &str, account_id: &str) -> Result<()> {
+        self.change(|s| {
+            if let Some(member) = s
+                .billing_account_members
+                .iter_mut()
+                .find(|m| m.person_id == person_id)
+            {
+                member.account_id = account_id.into();
+            } else {
+                s.billing_account_members.push(BillingAccountMember {
+                    person_id: person_id.into(),
+                    account_id: account_id.into(),
+                });
+            }
             Ok(())
         })
     }
@@ -182,7 +215,6 @@ impl Service {
         if person_id.is_none() {
             ensure!(!entry.name.trim().is_empty(), "Informe o nome");
             ensure!(entry.birth_date.len() >= 10, "Informe a data de nascimento");
-            ensure!(entry.whatsapp.len() >= 14, "Informe o WhatsApp");
         }
         let details = EnrollmentDetails {
             plan: entry.plan,
@@ -195,6 +227,7 @@ impl Service {
             ..Default::default()
         };
         self.change(move |s| {
+            let updating_contacts = person_id.is_none();
             let person_id = if let Some(id) = person_id {
                 ensure!(s.person(id).is_some(), "Pessoa indisponível");
                 id.to_owned()
@@ -211,12 +244,25 @@ impl Service {
                     name: entry.name,
                     birth_date: entry.birth_date,
                     cpf: normalize_cpf(&entry.cpf),
+                    ..Default::default()
                 });
                 id
             };
-            s.record_phone(&person_id, &entry.whatsapp, true);
-            s.email(&person_id, &entry.email);
-            let m = Self::ensure_student(s, &person_id);
+            if updating_contacts {
+                let person = s.people.iter_mut().find(|p| p.id == person_id).unwrap();
+                let email = if entry.email.trim().is_empty() {
+                    person.email.clone().unwrap_or_default()
+                } else {
+                    entry.email
+                };
+                let phone = if entry.whatsapp.trim().is_empty() {
+                    person.phone.clone().unwrap_or_default()
+                } else {
+                    entry.whatsapp
+                };
+                person.set_contacts(&email, &phone)?;
+            }
+            let m = Self::ensure_student(s, &person_id)?;
             if m.guardian_id.is_none() && !entry.guardian.trim().is_empty() {
                 let id = new_id();
                 m.guardian_id = Some(id.clone());
@@ -312,11 +358,30 @@ impl Service {
         })
     }
 
+    /// Instala as turmas escolhidas no assistente sem duplicar nem substituir dados existentes.
+    pub fn setup_classes(&mut self, classes: Vec<Class>) -> Result<()> {
+        if classes.is_empty() {
+            return Ok(());
+        }
+        if !self.state.classes.is_empty() {
+            // Uma tentativa anterior pode ter gravado as turmas antes de salvar a configuração.
+            let existing = &self.state.classes;
+            ensure!(
+                existing.len() == classes.len()
+                    && existing.iter().zip(&classes).all(|(a, b)| {
+                        a.name == b.name && a.amount == b.amount && a.category == b.category
+                    }),
+                "Esse banco já tem turmas. Remova as turmas da configuração para usar as existentes ou escolha outra pasta"
+            );
+            return Ok(());
+        }
+        self.change(move |s| {
+            s.classes = classes;
+            Ok(())
+        })
+    }
+
     pub fn save_class(&mut self, index: Option<usize>, mut class: Class) -> Result<()> {
-        ensure!(
-            models::CATEGORIES.contains(&class.category.as_str()),
-            "Categoria inválida"
-        );
         self.change(move |s| {
             match index {
                 Some(i) => {
@@ -356,14 +421,17 @@ impl Service {
             "Cadastre o pagamento em uma operação separada"
         );
         self.change(move |s| {
-            if charge.payer_id.is_empty() {
-                charge.payer_id = s
-                    .registrations
+            ensure!(
+                s.registrations
                     .iter()
-                    .find(|m| m.person_id == charge.student_id)
-                    .and_then(|m| m.payer_id.clone())
-                    .unwrap_or_else(|| charge.student_id.clone());
-            }
+                    .any(|m| m.person_id == charge.student_id),
+                "Pessoa ainda não é aluna"
+            );
+            let account = s
+                .billing_account_for(&charge.student_id)
+                .ok_or_else(|| anyhow::anyhow!("Vincule o aluno a uma conta antes de cobrar"))?;
+            charge.billing_account_id.clone_from(&account.id);
+            charge.payer_id.clone_from(&account.responsible_id);
             s.charges.push(charge);
             Ok(())
         })

@@ -15,9 +15,9 @@ GUI → Service → contrato Repository
 | Arquivo | Responsabilidade |
 | --- | --- |
 | [`Cargo.toml`](../Cargo.toml) | Habilita as macros, a integração com SQLite e o runtime Tokio do SeaORM. |
-| [`src/storage/entities.rs`](../src/storage/entities.rs) | Mapeia pessoas, telefones, e-mails, professores, turmas, matrículas, inscrições e cobranças para suas tabelas. Os campos Rust são em inglês, mesmo quando a coluna SQL está em português. |
+| [`src/storage/entities/`](../src/storage/entities/) | Um arquivo por entidade SeaORM, com tabelas e colunas em inglês. |
 | [`src/storage/sqlite.rs`](../src/storage/sqlite.rs) | Configura a conexão, abre transações e converte entre entidades de persistência e modelos de negócio. |
-| [`src/storage/schema.sql`](../src/storage/schema.sql) | Cria as tabelas, restrições e turmas de referência somente em um banco vazio. Não é uma migração. |
+| [`src/storage/migration.rs`](../src/storage/migration.rs) | Define o esquema com `sea-orm-migration`, sem arquivos SQL nem dados iniciais. |
 | [`src/business/mod.rs`](../src/business/mod.rs) | Mantém o contrato `Repository` e os casos de uso, sem importar SeaORM. |
 
 ## Como os dados passam pelo ORM
@@ -34,21 +34,19 @@ começando pelas pessoas. Todas as operações usam a mesma transação. Se uma
 inserção falhar, as exclusões e inserções anteriores também são desfeitas.
 O serviço só publica o novo estado após a gravação ter sido confirmada.
 
-**Formato e regras:** nenhuma tabela foi renomeada. Datas e os JSONs de detalhes
-da inscrição e de baixa continuam nos mesmos formatos. As chaves estrangeiras
-são aplicadas pelo SQLite; mapear uma relação no SeaORM facilita consultas,
-mas não substitui as restrições do esquema.
+**Formato e regras:** datas e JSONs de inscrição e baixa mantêm os formatos
+anteriores. As chaves estrangeiras são aplicadas pelo SQLite; mapear uma relação
+no SeaORM facilita consultas, mas não substitui as restrições do esquema.
+O esquema exige e-mail em minúsculas e telefone sem formatação, quando
+preenchidos. Ambos têm restrições `UNIQUE` na tabela `person`.
 
 ## O que ficou fora desta mudança
 
-- O SQL direto ficou restrito à consulta do catálogo SQLite e ao bootstrap
-  com `schema.sql`. As consultas e gravações dos dados de negócio usam as
-  entidades do SeaORM.
 - O repositório ainda carrega e grava o estado completo. O ORM não converte
   esse fluxo automaticamente em atualizações por linha.
-- Não há migrações, backup ou PostgreSQL nesta etapa. Um adaptador PostgreSQL
-  pode reutilizar o contrato `Repository`, mas o bootstrap e a ordenação por
-  `rowid` são específicos do SQLite, e um banco compartilhado exige uma
+- Não há backup automático nem PostgreSQL nesta etapa. Um adaptador PostgreSQL
+  pode reutilizar o contrato `Repository`, mas a ordenação por
+  `rowid` é específica do SQLite, e um banco compartilhado exige uma
   estratégia de concorrência própria.
 
 ## Verificação
