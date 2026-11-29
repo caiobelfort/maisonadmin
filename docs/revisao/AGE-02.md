@@ -14,5 +14,6 @@ a sala, mas a aula ainda não está confirmada.
 - Quando a reserva for liberada conforme a política aprovada, o horário
   volta a ficar disponível.
 
-**A decidir:** validade e liberação da reserva, inclusive se o professor
-recusar ou o pagamento não ocorrer. Depende de [AGE-01](AGE-01.md).
+**Validade aprovada:** a reserva não confirmada expira após o dia agendado.
+**A decidir:** liberação antecipada, por exemplo se o professor recusar.
+Depende de [AGE-01](AGE-01.md).

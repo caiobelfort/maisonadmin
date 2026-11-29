@@ -8,6 +8,65 @@ pub struct Payment {
     pub date: NaiveDate,
     pub method: String,
     pub cents: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<PaymentProof>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<PaymentCorrection>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PaymentCorrection {
+    pub from_charge_id: String,
+    pub to_charge_id: String,
+    pub operator: String,
+    pub reason: String,
+    pub corrected_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PaymentProof {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+impl PaymentProof {
+    pub const MAX_BYTES: usize = 5 * 1024 * 1024;
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.filename.trim().is_empty(),
+            "Informe o nome do arquivo"
+        );
+        ensure!(
+            !self.bytes.is_empty() && self.bytes.len() <= Self::MAX_BYTES,
+            "O comprovante deve conter entre 1 byte e 5 MiB"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChargeOrigin {
+    pub enrollment_id: String,
+    pub kind: ChargeKind,
+    pub service_start: NaiveDate,
+    pub service_end: NaiveDate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChargeKind {
+    Workshop,
+}
+
+impl ChargeOrigin {
+    pub fn period_label(&self) -> String {
+        let start = self.service_start.format("%d/%m/%Y");
+        if self.service_end == self.service_start {
+            start.to_string()
+        } else {
+            format!("{start} a {}", self.service_end.format("%d/%m/%Y"))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,9 +81,19 @@ pub struct Charge {
     pub cents: i64,
     pub discount: i64,
     pub payment: Option<Payment>,
+    #[serde(default)]
+    pub origin: Option<ChargeOrigin>,
 }
 
 impl Charge {
+    pub fn can_receive_payment_from(&self, source: &Self) -> bool {
+        self.id != source.id
+            && self.payment.is_none()
+            && source.payment.is_some()
+            && self.payer_id == source.payer_id
+            && self.net() == source.net()
+    }
+
     pub fn net(&self) -> i64 {
         self.cents - self.discount
     }
@@ -38,6 +107,12 @@ impl Charge {
             "Identificador ausente"
         );
         ensure!(!self.description.trim().is_empty(), "Informe a descrição");
+        if let Some(origin) = &self.origin {
+            ensure!(
+                origin.service_start <= origin.service_end,
+                "Competência inválida"
+            );
+        }
         ensure!(
             self.cents > 0 && self.discount >= 0 && self.discount < self.cents,
             "Valor deve ser positivo; desconto deve ser menor que o valor"
@@ -48,9 +123,13 @@ impl Charge {
                 "Pagamento deve quitar o valor líquido"
             );
             ensure!(
-                super::models::PAYMENT_METHODS.contains(&p.method.as_str()),
+                super::models::PAYMENT_METHODS.contains(&p.method.as_str())
+                    || (p.proof.is_none() && p.method == "Dinheiro"),
                 "Forma de pagamento inválida"
             );
+            if let Some(proof) = &p.proof {
+                proof.validate()?;
+            }
         }
         Ok(())
     }
@@ -65,17 +144,26 @@ impl Charge {
         }
     }
 
-    pub fn settle(&mut self, date: NaiveDate, method: &str, today: NaiveDate) -> Result<()> {
+    pub(super) fn settle(
+        &mut self,
+        date: NaiveDate,
+        method: &str,
+        today: NaiveDate,
+        proof: PaymentProof,
+    ) -> Result<()> {
         ensure!(self.payment.is_none(), "Cobrança já paga");
         ensure!(date <= today, "Pagamento não pode ter data futura");
         ensure!(
             super::models::PAYMENT_METHODS.contains(&method),
             "Selecione a forma de pagamento"
         );
+        proof.validate()?;
         self.payment = Some(Payment {
             date,
             method: method.into(),
             cents: self.net(),
+            proof: Some(proof),
+            corrections: Vec::new(),
         });
         Ok(())
     }
@@ -116,6 +204,14 @@ pub fn brl(cents: i64) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn test_proof() -> PaymentProof {
+    PaymentProof {
+        filename: "comprovante.pdf".into(),
+        bytes: b"%PDF".to_vec(),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -139,13 +235,33 @@ mod tests {
             cents: 20000,
             discount: 1000,
             payment: None,
+            origin: None,
         };
         assert_eq!(c.status(today), "Vencida");
-        assert!(c.settle(today.succ_opt().unwrap(), "PIX", today).is_err());
-        c.settle(today, "PIX", today).unwrap();
+        assert!(
+            c.settle(today.succ_opt().unwrap(), "PIX", today, test_proof())
+                .is_err()
+        );
+        assert!(c.settle(today, "Dinheiro", today, test_proof()).is_err());
+        assert!(
+            c.settle(
+                today,
+                "PIX",
+                today,
+                PaymentProof {
+                    bytes: vec![],
+                    ..test_proof()
+                }
+            )
+            .is_err()
+        );
+        c.settle(today, "PIX", today, test_proof()).unwrap();
         assert_eq!(c.payment.as_ref().unwrap().cents, 19000);
         assert_eq!(c.status(today), "Paga");
-        assert!(c.settle(today, "PIX", today).is_err());
+        assert!(c.settle(today, "PIX", today, test_proof()).is_err());
+        c.validate().unwrap();
+        c.payment.as_mut().unwrap().proof = None;
+        c.payment.as_mut().unwrap().method = "Dinheiro".into();
         c.validate().unwrap();
         c.discount = 20000;
         assert!(c.validate().is_err());

@@ -34,6 +34,21 @@ estoque, vendas, sincronização ou indicadores fictícios.
 - Rótulos de situação continuam legíveis sem interpretação de cores.
 - Nenhuma mudança no modelo de dados, nas regras de cobrança ou na persistência.
 
+### Listas e inclusão de registros
+
+- Abra na lista, sem ficha de cadastro visível. Coloque uma única ação principal
+  de inclusão **abaixo da lista, alinhada à direita**, inclusive no estado vazio
+  ou sem resultados. Não duplique essa ação no cabeçalho.
+- Abra a ficha somente ao acionar a inclusão (ou seu atalho equivalente).
+  Use o verbo da operação: **Adicionar turma**, **Adicionar conta** ou
+  **Inscrever em turma**, por exemplo.
+- Salvar com sucesso ou cancelar volta à lista de origem. Se houver erro de
+  validação ou gravação, mantenha a ficha aberta com os dados preenchidos.
+- Ações sobre um registro existente ficam na própria linha. Listas sem operação
+  de inclusão não ganham um botão de cadastro.
+- Use `list_add_action` para posicionar a ação de inclusão nas telas desktop
+  e nas listas editáveis da configuração inicial.
+
 ## Componentes
 
 O backoffice e a configuração inicial compartilham os campos e painéis do GPUI
@@ -56,18 +71,23 @@ Use uma base de teste para este roteiro na janela nativa:
 2. Buscar uma inscrição que não seja a primeira e alterar seu status; confirmar
    que somente a inscrição escolhida mudou. Repetir exclusão em uma base de teste.
 3. Combinar busca e filtros, verificar lista vazia e conferir contador.
-4. Exportar com filtro ativo e verificar que o CSV contém todas as inscrições.
-5. Preencher parcialmente matrícula e cobrança, alternar páginas e voltar;
+4. Exportar com filtro ativo e verificar que o CSV contém todas as inscrições ativas.
+5. Preencher parcialmente a ficha de inscrição, alternar páginas e voltar;
    os valores devem permanecer.
-6. Criar contato, conta e cobrança em uma base de teste. Registrar pagamento em
-   Cobranças e pagamentos e verificar os indicadores e o rótulo de situação.
+6. Inscrever um aluno em um workshop numa base de teste para gerar uma cobrança. Em **Cobranças e pagamentos**,
+   clicar em **Revisar pagamento** e conferir se a tela mostra a cobrança correta.
+   Tentar confirmar sem anexo; em seguida, anexar um arquivo e confirmar. Reabrir
+   a base, verificar os indicadores e salvar uma cópia do comprovante.
 7. Conferir Ctrl+N, Ctrl+1, Ctrl+2 e retorno de **Inscrever em turma** à listagem.
    Sem turmas, conferir o atalho da ficha para **Turmas e planos**.
 8. Salvar a primeira inscrição de uma pessoa e tentar repetir na mesma turma:
    a segunda tentativa deve ser recusada. Com uma cobrança em aberto, cancelar
    a inscrição regular e verificar que a cobrança e a matrícula permanecem.
-9. Na configuração inicial, adicionar duas turmas, editar os campos de ambas
-   e remover uma delas; verificar que os campos da outra mantêm os valores.
+9. Em Matrículas, Alunos, Professores, Turmas e planos, Contas de cobrança e
+   na configuração inicial, conferir que a ficha fica fechada e o botão de
+   inclusão fica abaixo da lista à direita, mesmo no estado vazio. Abrir a
+   ficha, provocar um erro, cancelar e repetir salvando um registro válido.
+   Na configuração inicial, editar e remover uma turma sem alterar a outra.
 10. Ao abrir o aplicativo, conferir que Agenda está selecionada e mostra Hoje.
     Navegar entre dias com turma recorrente, workshop, aula particular e dia
     vazio. Voltar a Hoje e confirmar que os valores do Financeiro não mudam

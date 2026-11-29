@@ -1,6 +1,8 @@
 # FIN-06 — Corrigir uma baixa incorreta
 
-**Lacuna:** o app não oferece correção de baixa depois de gravada.
+**Implementação:** em **Cobranças e pagamentos**, a ação **Corrigir baixa**
+aparece na cobrança paga. A secretaria escolhe o destino e informa seu nome
+e o motivo. O histórico aparece na própria página do financeiro.
 
 **Escopo:** corrigir o vínculo de um recebimento sem tratá-lo como novo
 dinheiro recebido. Preservar data e comprovante originais e registrar
@@ -13,5 +15,6 @@ responsável pela correção, data/hora e motivo.
 - Não dispara devolução, cancelamento fiscal nem alterações parciais se a
   operação falhar.
 
-**A revisar:** identificação do operador no app e como tratar cobrança de
-destino já paga ou de valor diferente. Depende de [FIN-05](FIN-05.md).
+**Limites:** o destino deve estar em aberto e ter o mesmo pagador da emissão
+e valor líquido. O nome do operador é declarado no formulário, não autenticado.
+Destinos fora desses limites exigem uma política de conciliação própria.

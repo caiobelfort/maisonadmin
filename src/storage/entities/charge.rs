@@ -14,6 +14,7 @@ pub struct Model {
     pub cents: i64,
     pub discount: i64,
     pub payment: Option<String>,
+    pub origin: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

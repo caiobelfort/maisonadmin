@@ -10,13 +10,14 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 - A **Agenda** também mostra os totais de cobranças recebidas, a vencer e
   vencidas. Consultar outro dia não altera esses totais.
 - **Matrículas** continua com indicadores e listagem.
-- Cabeçalho de Matrículas com ações de inscrição em turma e exportação CSV.
+- Matrículas oferece exportação CSV no cabeçalho e **Inscrever em turma**
+  abaixo da lista, à direita.
 - **Alunos** lista apenas quem tem inscrição em uma turma, com uma linha por
-  aluno. **Inscrever em turma**, no rodapé à direita, abre a ficha de inscrição.
+  aluno. **Inscrever em turma**, abaixo da lista à direita, abre a ficha de inscrição.
 - Busca por nome, turma ou contato combinada com filtros de confirmação.
   Os indicadores e a exportação CSV continuam considerando todas as inscrições.
-- Áreas independentes: Matrículas, Alunos, Cobranças e pagamentos, Nova cobrança,
-  Contas de cobrança, Pessoas, Professores, Turmas e planos e Mensagens.
+- Áreas independentes: Matrículas, Alunos, Cobranças e pagamentos, Contas de
+  cobrança, Pessoas, Professores, Turmas e planos e Mensagens.
 - Área de conteúdo redimensionável com rolagem; tabelas têm rolagem horizontal.
 - Barra de status com contadores.
 - Formulários mantêm o preenchimento ao alternar entre seções.
@@ -74,23 +75,31 @@ inicia o mês letivo das turmas recorrentes (padrão: dia 10). A alteração
 é salva na base local e não muda cobranças existentes.
 **Workshop** e **Aula particular** têm horário diário fixo de início e término
 e datas inicial e final inclusivas. Workshops têm valor por evento. Mutirões
-já cadastrados passam a aparecer como workshops. Para
+já cadastrados passam a aparecer como workshops. A agenda bloqueia novas
+sobreposições entre workshops e turmas recorrentes com grade completa. Para
 aulas particulares, informe o preço por dia na turma e a quantidade de dias
 na inscrição. O valor da inscrição é calculado automaticamente; a inscrição
 registra a quantidade, mas não reserva datas individuais nem gera cobrança.
 Turmas antigas que ainda não têm horário fixo continuam funcionando com o
 formulário anterior até você preencher a grade em **Turmas e planos**.
 
-A matrícula é o cadastro único da pessoa como aluna. A taxa é registrada nesse
-cadastro, sem gerar uma cobrança no financeiro. A primeira inscrição cria a
-matrícula; as próximas reutilizam o cadastro. Não é possível inscrever o mesmo
-aluno duas vezes na mesma turma. Cancelar a inscrição regular não exclui a
-matrícula nem as cobranças, mesmo se houver valores em aberto.
+A matrícula é o cadastro único da pessoa como aluna. A primeira inscrição cria a
+matrícula; as próximas reutilizam o cadastro. Na primeira inscrição por workshop,
+a taxa de matrícula fica dispensada. Para as demais matrículas a taxa de
+matrícula ainda não gera cobrança automaticamente. Não é possível inscrever o
+mesmo aluno duas vezes na mesma turma. Cancelar uma inscrição regular retira-a
+da lista de inscrições ativas e preserva a matrícula e as cobranças, mesmo com
+valores em aberto.
 Para inscrever alguém que já está na base, selecione a pessoa existente no
-formulário, mesmo quando ela não tem CPF cadastrado.
+formulário, mesmo quando ela não tem CPF cadastrado. A inscrição de um menor
+exige um responsável pelo aluno com pelo menos 18 anos. Atualize datas de
+nascimento em **Pessoas**, se necessário.
 
-O financeiro permite cadastrar cobranças com descrição/competência, vencimento,
-valor e desconto, e registrar baixa integral com data e forma de pagamento.
+Inscrições em workshops geram cobranças vinculadas ao evento com o vencimento
+informado na ficha. O aplicativo não oferece lançamento avulso. Para dar baixa,
+escolha a cobrança, confira o valor, informe data e
+forma de pagamento (Pix, crédito ou débito), anexe o comprovante de até 5 MiB e
+confirme. O arquivo fica na base de dados e pode ser salvo novamente pela lista.
 Valores financeiros são armazenados em centavos inteiros. Situações pendente,
 vencida e paga são calculadas a partir do vencimento e do pagamento.
 Em **Inscrever em turma**, escolha um responsável financeiro com CPF, e-mail e
@@ -99,10 +108,11 @@ outra pessoa existente, ou um novo responsável em um formulário separado.
 Se quem paga também é o responsável pelo aluno, selecione ou cadastre a pessoa
 em **Responsável pelo aluno** e escolha **O mesmo responsável pelo aluno** no
 financeiro, sem preencher outro cadastro.
-A matrícula mantém a conta atual se ela já tem o responsável escolhido, reutiliza
-uma conta única desse responsável ou cria uma se ele ainda não tem nenhuma. Se
-houver mais de uma, primeiro vincule o aluno à conta desejada em **Contas de
-cobrança**. O vínculo e a matrícula são gravados juntos.
+A matrícula mantém a conta atual se ela já tem o responsável escolhido,
+reutiliza a conta única desse responsável ou cria uma se ele ainda não tem
+nenhuma. O app não cria novas duplicidades. Contas duplicadas legadas não são
+mescladas; resolva a titularidade em **Contas de cobrança** antes de criar um
+novo vínculo. O vínculo e a inscrição são gravados juntos.
 Contas antigas sem CPF no cadastro do responsável continuam acessíveis para
 consulta e baixa de pagamentos. Para emitir novas cobranças, informe o CPF em
 **Pessoas** ou escolha um responsável que já tenha CPF cadastrado.

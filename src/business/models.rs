@@ -9,7 +9,6 @@ pub const STATUS_CONFIRMED: &str = "Confirmada";
 pub const STATUS_PENDING: &str = "Aguardando pagamento/validação";
 pub const REGISTRATION_FEE_CENTS: i64 = 5000;
 pub const REGISTRATION_FEE: f64 = REGISTRATION_FEE_CENTS as f64 / 100.0;
-pub const TRIAL_CLASS_FEE: f64 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AcademicCycle(u32);
@@ -52,7 +51,7 @@ pub const DAYS: &[&str] = &[
     "Sábado",
     "A combinar com a secretaria",
 ];
-pub const PAYMENT_METHODS: &[&str] = &["PIX", "Dinheiro", "Cartão de débito", "Cartão de crédito"];
+pub const PAYMENT_METHODS: &[&str] = &["PIX", "Cartão de débito", "Cartão de crédito"];
 pub const CATEGORIES: &[&str] = &["infantil", "adulto"];
 pub const WEEKDAYS: &[&str] = &["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
 
@@ -92,6 +91,18 @@ pub enum ClassSchedule {
 }
 
 impl ClassSchedule {
+    pub fn workshop_period(&self) -> Option<(NaiveDate, NaiveDate)> {
+        match self {
+            Self::Special {
+                kind: SpecialKind::Workshop,
+                start,
+                end,
+                ..
+            } => Some((*start, *end)),
+            _ => None,
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         match self {
             Self::Recurring { weekdays, .. } => ensure!(
@@ -115,6 +126,42 @@ impl ClassSchedule {
     pub(super) fn require_end_time(&self) -> Result<()> {
         ensure!(self.end_time().is_some(), "Informe o horário de término");
         Ok(())
+    }
+
+    /// Private lesson windows are availability, not occupied slots.
+    /// Incomplete legacy schedules cannot establish a room interval.
+    pub(super) fn conflicts_with(&self, other: &Self) -> bool {
+        let (Some(end), Some(other_end)) = (self.end_time(), other.end_time()) else {
+            return false;
+        };
+        if self.private_days_limit().is_some()
+            || other.private_days_limit().is_some()
+            || self.time() >= other_end
+            || other.time() >= end
+        {
+            return false;
+        }
+        match (self, other) {
+            (Self::Recurring { weekdays: a, .. }, Self::Recurring { weekdays: b, .. }) => {
+                a.iter().any(|day| b.contains(day))
+            }
+            (
+                Self::Special {
+                    start: a, end: b, ..
+                },
+                Self::Special {
+                    start: c, end: d, ..
+                },
+            ) => a <= d && c <= b,
+            (Self::Recurring { weekdays, .. }, Self::Special { start, end, .. })
+            | (Self::Special { start, end, .. }, Self::Recurring { weekdays, .. }) => {
+                let first = start.weekday().num_days_from_monday() as usize;
+                let span = (*end - *start).num_days();
+                weekdays
+                    .iter()
+                    .any(|day| ((day + 7 - first) % 7) as i64 <= span)
+            }
+        }
     }
 
     pub fn label(&self) -> &'static str {
@@ -303,6 +350,12 @@ pub struct ClassEnrollment {
     pub details: EnrollmentDetails,
 }
 
+impl ClassEnrollment {
+    pub fn is_active(&self) -> bool {
+        self.details.cancelled_at.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EnrollmentDetails {
     pub plan: String,
@@ -310,6 +363,12 @@ pub struct EnrollmentDetails {
     pub schedule: String,
     #[serde(default)]
     pub private_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workshop_due: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workshop_discount: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_at: Option<String>,
     pub payment_method: String,
     pub amount: f64,
     pub notes: String,
@@ -334,6 +393,8 @@ pub struct EnrollmentForm {
     pub days: String,
     pub schedule: String,
     pub private_days: Option<u32>,
+    pub workshop_due: Option<NaiveDate>,
+    pub workshop_discount: Option<i64>,
     pub payment_method: String,
     pub amount: f64,
     pub notes: String,
@@ -352,6 +413,7 @@ impl EnrollmentForm {
 #[derive(Clone, Debug, Default)]
 pub struct Store {
     pub academic_cycle: AcademicCycle,
+    pub trial_price_cents: Option<i64>,
     pub classes: Vec<Class>,
     pub people: Vec<Person>,
     pub teachers: Vec<Teacher>,
@@ -462,6 +524,7 @@ impl Store {
             .collect();
         self.enrollments
             .iter()
+            .filter(|i| i.is_active())
             .map(|i| {
                 let p = people[i.student_id.as_str()];
                 let d = &i.details;
@@ -481,6 +544,8 @@ impl Store {
                     days: d.days.clone(),
                     schedule: d.schedule.clone(),
                     private_days: d.private_days,
+                    workshop_due: d.workshop_due,
+                    workshop_discount: d.workshop_discount,
                     payment_method: d.payment_method.clone(),
                     amount: d.amount,
                     notes: d.notes.clone(),
@@ -494,6 +559,10 @@ impl Store {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.trial_price_cents.is_none_or(|price| price > 0),
+            "O preço da aula experimental deve ser maior que zero."
+        );
         let people = ids(self.people.iter().map(|p| p.id.as_str()), "Pessoa")?;
         let mut cpfs = HashSet::new();
         let mut phones = HashSet::new();
@@ -600,6 +669,7 @@ impl Store {
             );
         }
         ids(self.charges.iter().map(|c| c.id.as_str()), "Cobrança")?;
+        let mut generated = HashSet::new();
         for c in &self.charges {
             c.validate()?;
             ensure!(
@@ -608,6 +678,18 @@ impl Store {
                     && accounts.contains(c.billing_account_id.as_str()),
                 "Cobrança sem aluno, conta ou responsável correspondente"
             );
+            if let Some(origin) = &c.origin {
+                ensure!(
+                    self.enrollments
+                        .iter()
+                        .any(|i| i.id == origin.enrollment_id && i.student_id == c.student_id),
+                    "Cobrança sem inscrição de origem correspondente"
+                );
+                ensure!(
+                    generated.insert(origin.enrollment_id.as_str()),
+                    "Cobrança de evento duplicada"
+                );
+            }
         }
         Ok(())
     }

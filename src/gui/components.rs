@@ -1,11 +1,12 @@
 //! Shared presentation for the backoffice and first-run setup.
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader};
 use gpui_kit::component::form::Field;
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::scroll::{Scrollable, ScrollableElement as _};
 use gpui_kit::component::table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow};
-use gpui_kit::component::{Sizable as _, v_flex};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 pub(super) fn panel(title: &'static str) -> GroupBox {
@@ -40,6 +41,17 @@ pub(super) fn empty_state(message: &str) -> Empty {
     Empty::new()
         .py_5()
         .header(EmptyHeader::new().description(EmptyDescription::new().child(message.to_owned())))
+}
+
+pub(super) fn list_add_action(
+    id: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    h_flex()
+        .w_full()
+        .justify_end()
+        .child(Button::new(id).primary().label(label).on_click(on_click))
 }
 
 /// The header, rows and scroll width share the same column definitions.

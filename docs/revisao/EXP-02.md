@@ -13,6 +13,9 @@ registrar o aval do professor.
 - Com cortesia aprovada, a inscrição registra a exceção e não gera cobrança.
 - Aluno já matriculado não recebe isenção automática.
 
-**A decidir:** preço, forma de registrar o aval e eventual crédito na
+**Implementado:** a secretaria define o preço fixo em **Configurações**;
+não há valor inicial presumido. A inscrição e a cobrança ainda não usam a configuração.
+
+**A decidir:** forma de registrar o aval e eventual crédito na
 primeira mensalidade, incluindo prazo e valor quando houve desconto.
 Depende de [EXP-01](EXP-01.md) e [FIN-03](FIN-03.md).

@@ -4,7 +4,7 @@ pub mod models;
 
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
-use finance::Charge;
+use finance::{Charge, ChargeKind, ChargeOrigin, PaymentProof};
 use models::{
     AcademicCycle, BillingAccount, BillingAccountMember, Class, ClassEnrollment, EnrollmentDetails,
     EnrollmentForm, Person, Store, StudentRegistration, Teacher, new_id, normalize_cpf,
@@ -61,6 +61,16 @@ impl Service {
         })
     }
 
+    pub fn set_trial_price(&mut self, cents: i64) -> Result<()> {
+        if self.state.trial_price_cents == Some(cents) {
+            return Ok(());
+        }
+        self.change(|s| {
+            s.trial_price_cents = Some(cents);
+            Ok(())
+        })
+    }
+
     pub fn enrollment_registration(
         &self,
         person_id: Option<&str>,
@@ -96,6 +106,19 @@ impl Service {
         // unrelated writes, but never introduce a responsible person without CPF.
         for account in &next.billing_accounts {
             let id = &account.responsible_id;
+            if !self
+                .state
+                .billing_account(&account.id)
+                .is_some_and(|old| old.responsible_id == *id)
+            {
+                ensure!(
+                    !next
+                        .billing_accounts
+                        .iter()
+                        .any(|other| other.id != account.id && other.responsible_id == *id),
+                    "O responsável já tem uma conta. Reutilize a conta existente."
+                );
+            }
             if next.person(id).is_some_and(|p| p.cpf.is_none()) {
                 ensure!(
                     self.state.billing_account(&account.id).is_some_and(|old| {
@@ -177,16 +200,7 @@ impl Service {
             && person.cpf.is_some()
             && s.billing_account_for(person_id).is_none()
         {
-            let account_id = new_id();
-            s.billing_accounts.push(BillingAccount {
-                id: account_id.clone(),
-                name: person.name.clone(),
-                responsible_id: person_id.into(),
-            });
-            s.billing_account_members.push(BillingAccountMember {
-                person_id: person_id.into(),
-                account_id,
-            });
+            Self::link_enrollment_payer(s, person_id, person_id)?;
         }
         s.registrations.push(StudentRegistration {
             person_id: person_id.into(),
@@ -320,6 +334,8 @@ impl Service {
             days: entry.days,
             schedule: entry.schedule,
             private_days: entry.private_days,
+            workshop_due: entry.workshop_due,
+            workshop_discount: entry.workshop_discount,
             payment_method: entry.payment_method,
             notes: entry.notes,
             accepted_terms: entry.accepted_terms,
@@ -342,7 +358,7 @@ impl Service {
                 s.people.push(Person {
                     id: id.clone(),
                     name: entry.name,
-                    birth_date: entry.birth_date,
+                    birth_date: entry.birth_date.clone(),
                     cpf: normalize_cpf(&entry.cpf),
                     ..Default::default()
                 });
@@ -350,6 +366,9 @@ impl Service {
             };
             if updating_contacts {
                 let person = s.people.iter_mut().find(|p| p.id == person_id).unwrap();
+                if person.birth_date.is_empty() {
+                    person.birth_date.clone_from(&entry.birth_date);
+                }
                 let email = if entry.email.trim().is_empty() {
                     person.email.clone().unwrap_or_default()
                 } else {
@@ -365,6 +384,7 @@ impl Service {
             let guardian = guardian
                 .map(|person| Self::resolve_enrollment_person(s, person))
                 .transpose()?;
+            let first = !s.registrations.iter().any(|r| r.person_id == person_id);
             let registration = Self::ensure_student(s, &person_id, payer.is_none())?;
             if let Some(id) = guardian {
                 ensure!(
@@ -384,7 +404,7 @@ impl Service {
                 };
                 Self::link_enrollment_payer(s, &person_id, &owner_id)?;
             }
-            Self::add_inscription(s, &person_id, class_id, details)
+            Self::add_inscription(s, &person_id, class_id, details, first)
         })
     }
 
@@ -424,7 +444,7 @@ impl Service {
         let account_id = if let Some(account) = accounts.next() {
             ensure!(
                 accounts.next().is_none(),
-                "O responsável tem mais de uma conta. Vincule o aluno à conta desejada em Contas de cobrança antes de matricular."
+                "O responsável tem contas legadas duplicadas. Resolva em Contas de cobrança antes de fazer um novo vínculo."
             );
             account.id.clone()
         } else {
@@ -457,7 +477,7 @@ impl Service {
         class_id: &str,
         details: EnrollmentDetails,
     ) -> Result<()> {
-        self.change(move |s| Self::add_inscription(s, student_id, class_id, details))
+        self.change(move |s| Self::add_inscription(s, student_id, class_id, details, false))
     }
 
     fn timestamp() -> String {
@@ -466,11 +486,47 @@ impl Service {
             .to_string()
     }
 
+    fn validate_guardian(s: &Store, student_id: &str, today: NaiveDate) -> Result<()> {
+        let age = |person: &Person| {
+            NaiveDate::parse_from_str(person.birth_date.trim(), "%d/%m/%Y")
+                .ok()
+                .and_then(|birth| today.years_since(birth))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Informe uma data de nascimento válida para {} em Pessoas.",
+                        person.name
+                    )
+                })
+        };
+        let student = s
+            .person(student_id)
+            .ok_or_else(|| anyhow::anyhow!("Aluno indisponível"))?;
+        let guardian = s
+            .registrations
+            .iter()
+            .find(|r| r.person_id == student_id)
+            .and_then(|r| r.guardian_id.as_deref())
+            .and_then(|id| s.person(id));
+        if age(student)? < 18 {
+            let guardian = guardian.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Selecione ou cadastre um responsável adulto pelo aluno menor de idade."
+                )
+            })?;
+            ensure!(
+                age(guardian)? >= 18,
+                "O responsável pelo aluno precisa ter 18 anos ou mais."
+            );
+        }
+        Ok(())
+    }
+
     fn add_inscription(
         s: &mut Store,
         student_id: &str,
         class_id: &str,
         mut details: EnrollmentDetails,
+        first: bool,
     ) -> Result<()> {
         ensure!(
             s.registrations.iter().any(|m| m.person_id == student_id),
@@ -481,6 +537,7 @@ impl Service {
             models::PAYMENT_METHODS.contains(&details.payment_method.as_str()),
             "Selecione a forma de pagamento"
         );
+        Self::validate_guardian(s, student_id, chrono::Local::now().date_naive())?;
         let class = s
             .classes
             .iter()
@@ -489,7 +546,7 @@ impl Service {
         ensure!(
             !s.enrollments
                 .iter()
-                .any(|e| e.student_id == student_id && e.class_id == class_id),
+                .any(|e| e.is_active() && e.student_id == student_id && e.class_id == class_id),
             "O aluno já tem uma inscrição nesta turma"
         );
         let private_limit = class
@@ -526,10 +583,59 @@ impl Service {
         }
         details.status = models::STATUS_PENDING.into();
         details.created_at = Self::timestamp();
+        details.cancelled_at = None;
+        let id = new_id();
+        let workshop = match class
+            .schedule
+            .as_ref()
+            .and_then(models::ClassSchedule::workshop_period)
+        {
+            Some((start, end)) => {
+                let due = details
+                    .workshop_due
+                    .ok_or_else(|| anyhow::anyhow!("Informe o vencimento do workshop."))?;
+                let cents = finance::cents(&format!("{:.2}", details.amount))?;
+                Some(Charge {
+                    id: new_id(),
+                    student_id: student_id.into(),
+                    billing_account_id: String::new(),
+                    payer_id: String::new(),
+                    description: format!("Workshop — {}", class.name),
+                    due,
+                    cents,
+                    discount: details.workshop_discount.unwrap_or(0),
+                    payment: None,
+                    origin: Some(ChargeOrigin {
+                        enrollment_id: id.clone(),
+                        kind: ChargeKind::Workshop,
+                        service_start: start,
+                        service_end: end,
+                    }),
+                })
+            }
+            _ => {
+                ensure!(
+                    details.workshop_due.is_none() && details.workshop_discount.is_none(),
+                    "Vencimento e desconto de workshop só se aplicam a workshops."
+                );
+                None
+            }
+        };
+        if let Some(charge) = workshop {
+            Self::issue_charge(s, charge)?;
+            if first {
+                // Zero is an explicit waiver; no debt or fictitious payment.
+                s.registrations
+                    .iter_mut()
+                    .find(|r| r.person_id == student_id)
+                    .unwrap()
+                    .fee_cents = Some(0);
+            }
+        }
         s.enrollments.insert(
             0,
             ClassEnrollment {
-                id: new_id(),
+                id,
                 student_id: student_id.into(),
                 class_id: class_id.into(),
                 details,
@@ -543,6 +649,7 @@ impl Service {
             let e = s
                 .enrollments
                 .get_mut(index)
+                .filter(|e| e.is_active())
                 .ok_or_else(|| anyhow::anyhow!("Inscrição indisponível"))?;
             e.details.status = if confirmed {
                 models::STATUS_CONFIRMED
@@ -556,7 +663,25 @@ impl Service {
 
     pub fn remove_inscription(&mut self, index: usize) -> Result<()> {
         self.change(|s| {
-            ensure!(index < s.enrollments.len(), "Inscrição indisponível");
+            let enrollment = s
+                .enrollments
+                .get(index)
+                .filter(|e| e.is_active())
+                .ok_or_else(|| anyhow::anyhow!("Inscrição indisponível"))?;
+            if s.classes
+                .iter()
+                .any(|class| class.id == enrollment.class_id && class.is_regular())
+            {
+                s.enrollments[index].details.cancelled_at = Some(Self::timestamp());
+                return Ok(());
+            }
+            ensure!(
+                !s.charges.iter().any(|c| c
+                    .origin
+                    .as_ref()
+                    .is_some_and(|o| o.enrollment_id == enrollment.id)),
+                "Não é possível excluir uma inscrição de workshop com cobrança emitida."
+            );
             s.enrollments.remove(index);
             Ok(())
         })
@@ -588,9 +713,27 @@ impl Service {
             return Ok(());
         }
         self.change(move |s| {
+            for (index, class) in classes.iter().enumerate() {
+                Self::check_room(class, &classes[..index])?;
+            }
             s.classes = classes;
             Ok(())
         })
+    }
+
+    fn check_room(class: &Class, others: &[Class]) -> Result<()> {
+        if let Some(schedule) = &class.schedule {
+            for other in others.iter().filter(|other| other.id != class.id) {
+                if other
+                    .schedule
+                    .as_ref()
+                    .is_some_and(|existing| schedule.conflicts_with(existing))
+                {
+                    anyhow::bail!("A sala já está ocupada por {} neste horário.", other.name);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Grava os dados da turma e seu vínculo opcional com uma pessoa na mesma operação.
@@ -603,12 +746,18 @@ impl Service {
                 Some(i) => {
                     let current = s
                         .classes
-                        .get_mut(i)
+                        .get(i)
                         .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
                     class.id.clone_from(&current.id);
-                    *current = class;
+                    if class.schedule != current.schedule {
+                        Self::check_room(&class, &s.classes)?;
+                    }
+                    s.classes[i] = class;
                 }
-                None => s.classes.push(class),
+                None => {
+                    Self::check_room(&class, &s.classes)?;
+                    s.classes.push(class);
+                }
             }
             Ok(())
         })
@@ -635,36 +784,91 @@ impl Service {
             charge.payment.is_none(),
             "Cadastre o pagamento em uma operação separada"
         );
-        self.change(move |s| {
-            ensure!(
-                s.registrations
-                    .iter()
-                    .any(|m| m.person_id == charge.student_id),
-                "Pessoa ainda não é aluna"
-            );
-            let account = s
-                .billing_account_for(&charge.student_id)
-                .ok_or_else(|| anyhow::anyhow!("Vincule o aluno a uma conta antes de cobrar"))?;
-            ensure!(
-                s.person(&account.responsible_id)
-                    .is_some_and(|p| p.cpf.is_some()),
-                "Cadastre o CPF do responsável em Pessoas antes de emitir uma cobrança."
-            );
-            charge.billing_account_id.clone_from(&account.id);
-            charge.payer_id.clone_from(&account.responsible_id);
-            s.charges.push(charge);
-            Ok(())
-        })
+        ensure!(
+            charge.origin.is_none(),
+            "Cobranças vinculadas são emitidas pela inscrição."
+        );
+        self.change(move |s| Self::issue_charge(s, charge))
     }
 
-    pub fn settle_charge(&mut self, id: &str, date: NaiveDate, method: &str) -> Result<()> {
+    fn issue_charge(s: &mut Store, mut charge: Charge) -> Result<()> {
+        ensure!(
+            s.registrations
+                .iter()
+                .any(|m| m.person_id == charge.student_id),
+            "Pessoa ainda não é aluna"
+        );
+        let account = s
+            .billing_account_for(&charge.student_id)
+            .ok_or_else(|| anyhow::anyhow!("Vincule o aluno a uma conta antes de cobrar"))?;
+        ensure!(
+            s.person(&account.responsible_id)
+                .is_some_and(|p| p.cpf.is_some()),
+            "Cadastre o CPF do responsável em Pessoas antes de emitir uma cobrança."
+        );
+        charge.billing_account_id.clone_from(&account.id);
+        charge.payer_id.clone_from(&account.responsible_id);
+        s.charges.push(charge);
+        Ok(())
+    }
+
+    /// Commits the reviewed payment and its evidence together.
+    pub fn confirm_payment(
+        &mut self,
+        id: &str,
+        date: NaiveDate,
+        method: &str,
+        proof: PaymentProof,
+    ) -> Result<()> {
         self.change(|s| {
             let c = s
                 .charges
                 .iter_mut()
                 .find(|c| c.id == id)
                 .ok_or_else(|| anyhow::anyhow!("Cobrança indisponível"))?;
-            c.settle(date, method, chrono::Local::now().date_naive())
+            c.settle(date, method, chrono::Local::now().date_naive(), proof)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_charge(&mut self, id: &str, date: NaiveDate, method: &str) -> Result<()> {
+        self.confirm_payment(id, date, method, finance::test_proof())
+    }
+
+    pub fn correct_payment(
+        &mut self,
+        from: &str,
+        to: &str,
+        operator: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let (operator, reason) = (operator.trim(), reason.trim());
+        ensure!(
+            !operator.is_empty() && !reason.is_empty(),
+            "Informe quem corrigiu a baixa e o motivo."
+        );
+        self.change(|s| {
+            let position = |id| {
+                s.charges
+                    .iter()
+                    .position(|charge| charge.id == id)
+                    .ok_or_else(|| anyhow::anyhow!("Cobrança indisponível"))
+            };
+            let (source, target) = (position(from)?, position(to)?);
+            ensure!(
+                s.charges[target].can_receive_payment_from(&s.charges[source]),
+                "Selecione outra cobrança em aberto, do mesmo pagador e valor líquido."
+            );
+            let mut payment = s.charges[source].payment.take().unwrap();
+            payment.corrections.push(finance::PaymentCorrection {
+                from_charge_id: from.into(),
+                to_charge_id: to.into(),
+                operator: operator.into(),
+                reason: reason.into(),
+                corrected_at: chrono::Utc::now(),
+            });
+            s.charges[target].payment = Some(payment);
+            Ok(())
         })
     }
 }

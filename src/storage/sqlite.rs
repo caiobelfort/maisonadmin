@@ -95,6 +95,7 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
         .ok_or_else(|| anyhow::anyhow!("Configuração do ciclo letivo indisponível"))?;
     let store = Store {
         academic_cycle: AcademicCycle::new(settings.start_day.try_into()?)?,
+        trial_price_cents: settings.trial_price_cents,
         // O rowid preserva a ordem de inserção das listas sem coluna de posição.
         people: person::Entity::find()
             .order_by_asc(Expr::col(Alias::new("rowid")))
@@ -203,6 +204,7 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
                     cents: c.cents,
                     discount: c.discount,
                     payment: c.payment.as_deref().map(serde_json::from_str).transpose()?,
+                    origin: c.origin.as_deref().map(serde_json::from_str).transpose()?,
                 })
             })
             .collect::<Result<_>>()?,
@@ -215,6 +217,7 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
     academic_cycle_settings::Entity::update(academic_cycle_settings::ActiveModel {
         id: sea_orm::Unchanged(1),
         start_day: sea_orm::Set(store.academic_cycle.start_day() as i32),
+        trial_price_cents: sea_orm::Set(store.trial_price_cents),
     })
     .exec(db)
     .await?;
@@ -333,6 +336,7 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
                 cents: c.cents,
                 discount: c.discount,
                 payment: c.payment.as_ref().map(serde_json::to_string).transpose()?,
+                origin: c.origin.as_ref().map(serde_json::to_string).transpose()?,
             }
             .into_active_model(),
         )
@@ -467,6 +471,7 @@ mod tests {
         let student_id = service
             .save_person(Person {
                 name: "Ana".into(),
+                birth_date: "01/01/2000".into(),
                 ..Default::default()
             })
             .unwrap();
@@ -515,6 +520,7 @@ mod tests {
                 cents: 22000,
                 discount: 2000,
                 payment: None,
+                origin: None,
             })
             .unwrap();
         let charge_id = service.state().charges[0].id.clone();
@@ -533,6 +539,152 @@ mod tests {
         assert_eq!(reopened.charges[0].payer_id, payer_id);
         assert_eq!(reopened.charges[0].due, today);
         assert_eq!(reopened.charges[0].payment.as_ref().unwrap().cents, 20000);
+        assert_eq!(
+            reopened.charges[0]
+                .payment
+                .as_ref()
+                .unwrap()
+                .proof
+                .as_ref()
+                .unwrap()
+                .bytes,
+            b"%PDF"
+        );
+        let mut destination = reopened.charges[0].clone();
+        destination.description = "Outra competência".into();
+        destination.payment = None;
+        service.add_charge(destination).unwrap();
+        let target_id = service.state().charges[1].id.clone();
+        service
+            .correct_payment(
+                &charge_id,
+                &target_id,
+                "Secretaria",
+                "Competência incorreta",
+            )
+            .unwrap();
+        let persisted = dir.repository().load().unwrap();
+        let original = persisted
+            .charges
+            .iter()
+            .find(|c| c.id == charge_id)
+            .unwrap();
+        let corrected = persisted
+            .charges
+            .iter()
+            .find(|c| c.id == target_id)
+            .unwrap();
+        assert!(original.payment.is_none());
+        let payment = corrected.payment.as_ref().unwrap();
+        assert_eq!(payment.date, today);
+        assert_eq!(payment.proof.as_ref().unwrap().bytes, b"%PDF");
+        assert_eq!(payment.corrections[0].from_charge_id, charge_id);
+        assert_eq!(payment.corrections[0].to_charge_id, target_id);
+    }
+
+    #[test]
+    fn workshop_enrollment_round_trips_waiver_and_charge_origin() {
+        use models::{ClassSchedule, SpecialKind};
+        let dir = Fixture::new();
+        let mut service = Service::open(Box::new(dir.repository())).unwrap();
+        let service_day = chrono::NaiveDate::from_ymd_opt(2027, 1, 3).unwrap();
+        let mut workshop = models::Class::new("Workshop de janeiro".into(), 75., "adulto".into());
+        workshop.schedule = Some(ClassSchedule::Special {
+            kind: SpecialKind::Workshop,
+            start: service_day,
+            end: service_day,
+            time: chrono::NaiveTime::from_hms_opt(14, 0, 0).unwrap(),
+            end_time: chrono::NaiveTime::from_hms_opt(15, 0, 0),
+        });
+        service.save_class(None, workshop.clone()).unwrap();
+        let regular = test_class();
+        service.save_class(None, regular.clone()).unwrap();
+        let mut form = models::EnrollmentForm {
+            name: "Ana".into(),
+            birth_date: "01/01/2000".into(),
+            cpf: "12345678900".into(),
+            email: "ana@example.test".into(),
+            whatsapp: "98999999999".into(),
+            accepted_terms: true,
+            payment_method: "PIX".into(),
+            ..Default::default()
+        };
+        let due = service_day.pred_opt().unwrap();
+        assert!(
+            service
+                .enroll_with_billing(
+                    form.clone(),
+                    &workshop.id,
+                    None,
+                    None,
+                    crate::business::EnrollmentPayer::Student
+                )
+                .is_err()
+        );
+        assert!(dir.repository().load().unwrap().people.is_empty());
+        form.workshop_due = Some(due);
+        form.workshop_discount = Some(7500);
+        assert!(
+            service
+                .enroll_with_billing(
+                    form.clone(),
+                    &workshop.id,
+                    None,
+                    None,
+                    crate::business::EnrollmentPayer::Student
+                )
+                .is_err()
+        );
+        assert!(dir.repository().load().unwrap().people.is_empty());
+        form.workshop_discount = Some(1000);
+        service
+            .enroll_with_billing(
+                form.clone(),
+                &workshop.id,
+                None,
+                None,
+                crate::business::EnrollmentPayer::Student,
+            )
+            .unwrap();
+        assert!(
+            service
+                .enroll_with_billing(
+                    form.clone(),
+                    &workshop.id,
+                    None,
+                    None,
+                    crate::business::EnrollmentPayer::Student
+                )
+                .is_err()
+        );
+        assert!(service.remove_inscription(0).is_err());
+        let mut service = Service::open(Box::new(dir.repository())).unwrap();
+        let student_id = service.state().people[0].id.clone();
+        form.workshop_due = None;
+        form.workshop_discount = None;
+        form.plan = models::class_plans(&regular)[0].label.clone();
+        form.days = models::DAYS[0].into();
+        service
+            .enroll_with_billing(
+                form,
+                &regular.id,
+                Some(&student_id),
+                None,
+                crate::business::EnrollmentPayer::Student,
+            )
+            .unwrap();
+        let store = dir.repository().load().unwrap();
+        assert_eq!(store.registrations.len(), 1);
+        assert_eq!(store.registrations[0].fee_cents, Some(0));
+        assert_eq!(store.charges.len(), 1);
+        let charge = &store.charges[0];
+        assert_eq!(charge.due, due);
+        assert_eq!(charge.net(), 6500);
+        assert_eq!(store.enrollments[1].details.workshop_discount, Some(1000));
+        let origin = charge.origin.as_ref().unwrap();
+        assert_eq!(origin.enrollment_id, store.enrollments[1].id);
+        assert_eq!(origin.service_start, service_day);
+        assert_eq!(origin.service_end, service_day);
     }
 
     #[test]
@@ -678,7 +830,7 @@ mod tests {
             let applied = super::super::migration::Migrator::get_applied_migrations(&db)
                 .await
                 .unwrap();
-            assert_eq!(applied.len(), 3);
+            assert_eq!(applied.len(), 5);
             let schema = SchemaManager::new(&db);
             assert!(schema.has_table("billing_account").await.unwrap());
             assert!(!schema.has_table("pessoa").await.unwrap());
@@ -696,6 +848,19 @@ mod tests {
             .unwrap();
         let reopened = Service::open(Box::new(dir.repository())).unwrap();
         assert_eq!(reopened.state().academic_cycle.start_day(), 15);
+    }
+
+    #[test]
+    fn trial_price_starts_unconfigured_and_persists_valid_values() {
+        let dir = Fixture::new();
+        let mut service = Service::open(Box::new(dir.repository())).unwrap();
+        assert_eq!(service.state().trial_price_cents, None);
+        assert!(service.set_trial_price(0).is_err());
+        service.set_trial_price(3250).unwrap();
+        assert!(service.set_trial_price(-1).is_err());
+        let reopened = Service::open(Box::new(dir.repository())).unwrap();
+        assert_eq!(reopened.state().trial_price_cents, Some(3250));
+        assert_eq!(reopened.state().academic_cycle.start_day(), 10);
     }
 
     #[test]
@@ -732,6 +897,7 @@ mod tests {
         let student = service
             .save_person(Person {
                 name: "Ana".into(),
+                birth_date: "01/01/2000".into(),
                 ..Default::default()
             })
             .unwrap();

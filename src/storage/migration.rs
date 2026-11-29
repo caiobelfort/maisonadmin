@@ -9,6 +9,8 @@ impl MigratorTrait for Migrator {
             Box::new(InitialSchema),
             Box::new(ClassSchedule),
             Box::new(AcademicCycleSettings),
+            Box::new(ChargeOrigin),
+            Box::new(TrialPrice),
         ]
     }
 }
@@ -226,6 +228,58 @@ impl MigrationTrait for AcademicCycleSettings {
                             .into(),
                     ])
                     .to_owned(),
+            )
+            .await
+    }
+
+    async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration("This migration cannot be reversed".into()))
+    }
+}
+
+struct ChargeOrigin;
+
+impl MigrationName for ChargeOrigin {
+    fn name(&self) -> &str {
+        "m0004_charge_origin"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for ChargeOrigin {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("charge"))
+                    .add_column(text("origin"))
+                    .take(),
+            )
+            .await
+    }
+
+    async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration("This migration cannot be reversed".into()))
+    }
+}
+
+struct TrialPrice;
+
+impl MigrationName for TrialPrice {
+    fn name(&self) -> &str {
+        "m0005_trial_price"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for TrialPrice {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("academic_cycle_settings"))
+                    .add_column(integer("trial_price_cents"))
+                    .take(),
             )
             .await
     }

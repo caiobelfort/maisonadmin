@@ -119,22 +119,19 @@ Fontes: [ficha desktop](../src/gui/mod.rs#L1549-L1670),
 [listagem e ações](../src/gui/mod.rs#L1705-L1789) e
 [colunas do CSV](../src/business/models.rs#L576-L617).
 
-## 4. Lançar cobrança e registrar recebimento
+## 4. Gerar cobrança de workshop e registrar recebimento
 
 ```mermaid
 flowchart TD
-    A["Nova cobrança → selecionar aluno matriculado"] --> B{"Tem conta ativa e responsável com CPF?"}
-    B -->|Não| C["Vincular conta ou corrigir o cadastro em Pessoas"]
-    C --> A
-    B -->|Sim| D["Informar descrição ou competência, vencimento, valor e desconto opcional"]
-    D --> E["Cadastrar cobrança local"]
-    E --> F["Cobranças e pagamentos → preencher data e forma recebida"]
-    F --> G["Na linha da cobrança, clicar em Registrar pagamento"]
-    G --> H["Registrar baixa integral e marcar cobrança como paga"]
+    A["Inscrever em turma → selecionar workshop"] --> B["Informar vencimento e responsável financeiro"]
+    B --> C["Salvar inscrição e gerar cobrança vinculada ao workshop"]
+    C --> D["Cobranças e pagamentos → Revisar pagamento na cobrança correspondente"]
+    D --> E["Conferir valor, informar data e forma recebida e anexar comprovante"]
+    E --> F["Confirmar baixa → marcar cobrança como paga"]
 ```
 
-- O valor deve ser positivo e o desconto não pode atingir nem ultrapassar
-  o valor. O app não exige inscrição confirmada ou mesmo atual para cobrar.
+- A cobrança de workshop é gerada ao salvar a inscrição. Não há tela de
+  lançamento avulso; cobranças existentes continuam disponíveis para consulta e baixa.
 - Uma cobrança sem baixa está **Pendente** até o dia do vencimento, inclusive,
   e **Vencida** a partir do dia seguinte. Com baixa, fica **Paga**. A baixa
   só aceita data igual ou anterior a hoje, quita o líquido de uma vez e não
@@ -155,9 +152,9 @@ Fontes: [telas financeiras](../src/gui/mod.rs#L1300-L1507),
 | Objetivo | Caminho atual |
 | --- | --- |
 | Corrigir um cadastro | **Pessoas** → Buscar → **Editar** → alterar nome, CPF, e-mail ou telefone → **Salvar pessoa**. A tela não cria cadastros avulsos nem edita data de nascimento. CPF, e-mail e telefone, quando informados, são únicos na base após normalização. |
-| Cadastrar professor e alocar numa turma | **Professores** → selecionar pessoa existente ou preencher novo cadastro → **Cadastrar professor**. Em **Turmas e planos**, criar ou editar turma → selecionar professor → salvar. A mesma pessoa pode lecionar em várias turmas sem ser aluna. |
+| Cadastrar professor e alocar numa turma | **Professores** → **Adicionar Professor** → selecionar pessoa existente ou preencher novo cadastro → **Cadastrar professor**. Em **Turmas e planos**, criar ou editar turma → selecionar professor → salvar. A mesma pessoa pode lecionar em várias turmas sem ser aluna. |
 | Manter a grade | **Turmas e planos** → nome, categoria, tipo, valor e grade → salvar. O término tem que ser posterior ao início; o sistema impede excluir turma com inscrição, inclusive pendente. Alterar a turma afeta os preços e horários de novas inscrições; as antigas preservam seus valores e horários cadastrados, mas mostram o nome atual da turma. |
-| Gerenciar uma conta familiar | **Contas de cobrança** → criar conta com responsável cadastrado ou selecionar uma existente. Selecionar pessoa → **Vincular ou mover participante** ou **Definir como responsável**. A troca vale para novas cobranças. |
+| Gerenciar uma conta familiar | **Contas de cobrança** → **Adicionar conta** ou **Gerenciar** na linha de uma conta existente. Selecionar pessoa → **Vincular ou mover participante** ou **Definir como responsável**. A troca vale para novas cobranças. |
 
 Fontes: [Pessoas](../src/gui/mod.rs#L1065-L1178),
 [Contas](../src/gui/mod.rs#L1180-L1298),

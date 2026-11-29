@@ -151,11 +151,13 @@ fn guardian_can_pay_for_multiple_students_without_duplicate_person_records() {
     let other_class_id = other_class.id.clone();
     service.save_class(None, other_class).unwrap();
     let mut student = enrollment();
+    student.birth_date = chrono::Local::now().format("%d/%m/%Y").to_string();
     student.cpf.clear();
     student.email.clear();
     student.whatsapp.clear();
     let guardian = Person {
         name: "Responsável".into(),
+        birth_date: "01/01/1980".into(),
         cpf: Some("98765432100".into()),
         email: Some("guardian@example.test".into()),
         phone: Some("98988888888".into()),
@@ -285,6 +287,7 @@ fn charge(service: &Service) -> Charge {
         cents: 22000,
         discount: 2000,
         payment: None,
+        origin: None,
     }
 }
 
@@ -423,6 +426,82 @@ fn financial_summary_respects_due_date_and_payment() {
 }
 
 #[test]
+fn correcting_payment_is_atomic_and_does_not_change_total_received() {
+    let (mut service, memory) = fixture();
+    enroll(&mut service, enrollment()).unwrap();
+    let today = chrono::Local::now().date_naive();
+    let mut may = charge(&service);
+    may.description = "Maio".into();
+    may.due = today.pred_opt().unwrap();
+    service.add_charge(may).unwrap();
+    let mut june = charge(&service);
+    june.description = "Junho".into();
+    service.add_charge(june).unwrap();
+    let mut different = charge(&service);
+    different.cents += 1;
+    service.add_charge(different).unwrap();
+    let [from, to, other] = std::array::from_fn(|i| service.state().charges[i].id.clone());
+    service.settle_charge(&from, today, "PIX").unwrap();
+    assert!(
+        service
+            .correct_payment(&from, &to, "", "Mês errado")
+            .is_err()
+    );
+    assert!(
+        service
+            .correct_payment(&from, &from, "Ana", "Mês errado")
+            .is_err()
+    );
+    assert!(
+        service
+            .correct_payment(&from, &other, "Ana", "Mês errado")
+            .is_err()
+    );
+    service.settle_charge(&other, today, "PIX").unwrap();
+    assert!(
+        service
+            .correct_payment(&other, &from, "Ana", "Mês errado")
+            .is_err()
+    );
+    memory.borrow_mut().fail_save = true;
+    assert!(
+        service
+            .correct_payment(&from, &to, "Ana", "Mês errado")
+            .is_err()
+    );
+    assert!(service.state().charges[0].payment.is_some());
+    assert!(service.state().charges[1].payment.is_none());
+    memory.borrow_mut().fail_save = false;
+    let paid = service.financial_summary(today).paid;
+    service
+        .correct_payment(&from, &to, " Ana ", " Mês errado ")
+        .unwrap();
+    assert_eq!(service.financial_summary(today).paid, paid);
+    assert_eq!(service.state().charges[0].status(today), "Vencida");
+    let payment = service.state().charges[1].payment.as_ref().unwrap();
+    assert_eq!(payment.date, today);
+    assert_eq!(payment.proof.as_ref().unwrap().bytes, b"%PDF");
+    let audit = &payment.corrections[0];
+    assert_eq!((&audit.from_charge_id, &audit.to_charge_id), (&from, &to));
+    assert_eq!(
+        (audit.operator.as_str(), audit.reason.as_str()),
+        ("Ana", "Mês errado")
+    );
+    service
+        .correct_payment(&to, &from, "Bia", "Revisão")
+        .unwrap();
+    assert_eq!(
+        service.state().charges[0]
+            .payment
+            .as_ref()
+            .unwrap()
+            .corrections
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn unreadable_repository_aborts_startup_without_saving() {
     struct Unreadable;
     impl Repository for Unreadable {
@@ -469,6 +548,7 @@ fn shared_account_tracks_members_and_preserves_issued_charges() {
             cpf: Some("98765432100".into()),
             email: Some("bia@example.test".into()),
             phone: Some("98988888888".into()),
+            birth_date: "01/01/2000".into(),
             ..Default::default()
         })
         .unwrap();
@@ -523,16 +603,18 @@ fn shared_account_tracks_members_and_preserves_issued_charges() {
     assert_eq!(service.state().people.len(), 2);
     assert_eq!(service.state().charges.len(), 1);
 
-    service
-        .set_billing_account_responsible(&shared, &student)
-        .unwrap();
+    assert!(
+        service
+            .set_billing_account_responsible(&shared, &student)
+            .is_err()
+    );
     service.add_charge(charge(&service)).unwrap();
     service.assign_billing_account(&student, &personal).unwrap();
     service.add_charge(charge(&service)).unwrap();
     assert_eq!(service.state().charges[0].billing_account_id, shared);
     assert_eq!(service.state().charges[0].payer_id, guardian);
     assert_eq!(service.state().charges[1].billing_account_id, shared);
-    assert_eq!(service.state().charges[1].payer_id, student);
+    assert_eq!(service.state().charges[1].payer_id, guardian);
     assert_eq!(service.state().charges[2].billing_account_id, personal);
 }
 
@@ -645,7 +727,10 @@ fn duplicate_enrollment_does_not_write_and_cancellation_allows_reenrollment() {
 
     service.add_charge(charge(&service)).unwrap();
     service.remove_inscription(0).unwrap();
-    assert!(service.state().enrollments.is_empty());
+    assert!(service.state().enrollment_forms().is_empty());
+    let cancelled_id = service.state().enrollments[0].id.clone();
+    assert!(!service.state().enrollments[0].is_active());
+    assert!(service.set_enrollment_confirmed(0, true).is_err());
     assert!(service.state().charges[0].payment.is_none());
     service.enroll(form, &class, Some(&student_id)).unwrap();
     assert_eq!(service.state().registrations.len(), 1);
@@ -653,7 +738,8 @@ fn duplicate_enrollment_does_not_write_and_cancellation_allows_reenrollment() {
         service.state().registrations[0].registered_at,
         registration_time
     );
-    assert_eq!(service.state().enrollments.len(), 1);
+    assert_eq!(service.state().enrollment_forms().len(), 1);
+    assert_ne!(service.state().enrollment_forms()[0].id, cancelled_id);
     assert_eq!(service.state().charges.len(), 1);
 }
 
@@ -710,6 +796,14 @@ fn new_enrollments_use_the_class_schedule_and_price() {
     class.schedule = special(SpecialKind::Workshop, date(8), date(2));
     assert!(service.save_class(None, class.clone()).is_err());
     class.schedule = special(SpecialKind::Workshop, date(2), date(8));
+    assert!(
+        service
+            .save_class(None, class.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("sala")
+    );
+    class.schedule = special(SpecialKind::Workshop, date(2), date(3));
     service.save_class(None, class.clone()).unwrap();
     let mut by_day = details.clone();
     by_day.private_days = Some(3);
@@ -719,10 +813,17 @@ fn new_enrollments_use_the_class_schedule_and_price() {
             .is_err()
     );
     service
-        .subscribe(&student, &class.id, details.clone())
+        .subscribe(
+            &student,
+            &class.id,
+            EnrollmentDetails {
+                workshop_due: Some(date(1)),
+                ..details.clone()
+            },
+        )
         .unwrap();
     let workshop = &service.state().enrollments[0].details;
-    assert_eq!(workshop.days, "02/01/2027 a 08/01/2027");
+    assert_eq!(workshop.days, "02/01/2027 a 03/01/2027");
     assert_eq!(workshop.amount, 75.);
 
     let mut class = Class::new("Particular".into(), 75., "adulto".into());
@@ -738,7 +839,8 @@ fn new_enrollments_use_the_class_schedule_and_price() {
     assert_eq!(private.amount, 225.);
     assert_eq!(private.private_days, Some(3));
     assert_eq!(service.state().enrollments[1].details.plan, "Workshop");
-    assert!(service.state().charges.is_empty());
+    assert_eq!(service.state().charges.len(), 1);
+    assert_eq!(service.state().charges[0].net(), 7500);
 }
 
 #[test]
@@ -796,6 +898,78 @@ fn billing_requires_both_contacts_but_members_can_have_neither() {
         assert!(service.save_person(person).is_err());
     }
     assert!(service.state().person(&owner).unwrap().can_manage_billing());
+}
+
+#[test]
+fn minor_needs_an_adult_guardian_even_with_a_financial_responsible() {
+    let (mut service, memory) = fixture();
+    let class = service.state().classes[0].id.clone();
+    let mut form = enrollment();
+    let today = chrono::Local::now().date_naive();
+    form.birth_date = today.format("%d/%m/%Y").to_string();
+    let guardian = |birth_date| Person {
+        name: "Responsável".into(),
+        birth_date,
+        ..Default::default()
+    };
+    for person in [
+        None,
+        Some(EnrollmentPerson::New(guardian(String::new()))),
+        Some(EnrollmentPerson::New(guardian(form.birth_date.clone()))),
+    ] {
+        assert!(
+            service
+                .enroll_with_billing(form.clone(), &class, None, person, EnrollmentPayer::Student)
+                .is_err()
+        );
+    }
+    assert_eq!(memory.borrow().writes, 0);
+    let adult_birth = today
+        .checked_sub_months(chrono::Months::new(18 * 12))
+        .unwrap();
+    service
+        .enroll_with_billing(
+            form,
+            &class,
+            None,
+            Some(EnrollmentPerson::New(guardian(
+                adult_birth.format("%d/%m/%Y").to_string(),
+            ))),
+            EnrollmentPayer::Student,
+        )
+        .unwrap();
+    assert_eq!(service.state().registrations.len(), 1);
+}
+
+#[test]
+fn finance_owner_cannot_open_or_take_over_a_second_account() {
+    let (mut service, _) = fixture();
+    enroll(&mut service, enrollment()).unwrap();
+    let owner = service.state().registrations[0].person_id.clone();
+    let other = service
+        .save_person(Person {
+            name: "Outra pessoa".into(),
+            cpf: Some("98765432100".into()),
+            email: Some("other@example.test".into()),
+            phone: Some("98988888888".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let other_account = service
+        .create_billing_account("Outra conta", &other)
+        .unwrap();
+    assert!(service.create_billing_account("Duplicada", &owner).is_err());
+    assert!(
+        service
+            .set_billing_account_responsible(&other_account, &owner)
+            .is_err()
+    );
+    service.register_student(&other).unwrap();
+    assert_eq!(
+        service.state().billing_account_for(&other).unwrap().id,
+        other_account
+    );
+    assert_eq!(service.state().billing_accounts.len(), 2);
 }
 
 #[test]
