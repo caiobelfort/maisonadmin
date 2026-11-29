@@ -1,12 +1,14 @@
 //! Assistente mostrado apenas quando a instalação ainda não foi configurada.
 
 use super::{
-    Class, INK, MaisonApp, ScheduleFields, data, field, grid, h2, h3, input, muted, panel, select,
+    Class, INK, MaisonApp, ScheduleFields, data, field, grid, h2, input, muted, panel, select,
     selected, strs, value,
 };
 use crate::startup::Installation;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -127,6 +129,7 @@ impl Render for Setup {
         let rows = self.classes.iter().map(|form| {
             let id = form.id;
             v_flex()
+                .id(("initial-class", id))
                 .py_2()
                 .child(
                     grid()
@@ -144,11 +147,10 @@ impl Render for Setup {
                         })),
                 )
         });
-        div().id("initial-setup").size_full().overflow_y_scroll().bg(rgb(super::CREAM)).p_5()
+        div().size_full().bg(rgb(super::CREAM)).p_5().overflow_y_scrollbar().id("initial-setup")
             .child(v_flex().mx_auto().max_w(px(1000.)).gap_4().text_color(rgb(INK))
                 .child(h2("Configuração inicial"))
-                .child(panel()
-                    .child(h3("1. Pasta do banco de dados"))
+                .child(panel("1. Pasta do banco de dados")
                     .child(muted(format!(
                         "O aplicativo usa o arquivo {} na pasta escolhida.",
                         maison_admin::storage::sqlite::DATABASE_FILENAME
@@ -156,13 +158,14 @@ impl Render for Setup {
                     .child(field("Pasta", Input::new(&self.directory)))
                     .child(h_flex().child(Button::new("browse-database-directory").label("Escolher pasta")
                         .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))))))
-                .child(panel()
-                    .child(h3("2. Turmas recorrentes iniciais (opcional)"))
+                .child(panel("2. Turmas recorrentes iniciais (opcional)")
                     .child(muted("Adicione apenas as turmas que deseja cadastrar agora. Deixe a lista vazia para cadastrar depois ou usar as turmas de um banco existente."))
                     .children(rows)
                     .child(h_flex().child(Button::new("add-initial-class").label("Adicionar turma")
                         .on_click(cx.listener(|this, _, window, cx| this.add_class(window, cx))))))
-                .when_some(self.error.as_ref(), |this, error| this.child(panel().child(h3("Não foi possível concluir")).child(error.clone())))
+                .when_some(self.error.as_ref(), |this, error| {
+                    this.child(Alert::error("setup-error", error.clone()).title("Não foi possível concluir"))
+                })
                 .child(h_flex().justify_end().child(Button::new("finish-initial-setup")
                     .primary().label("Concluir configuração")
                     .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))))))
@@ -175,9 +178,8 @@ pub struct StartupError(pub String);
 impl Render for StartupError {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         v_flex().size_full().bg(rgb(super::CREAM)).p_5().child(
-            panel()
-                .child(h2("Não foi possível abrir o aplicativo"))
-                .child(self.0.clone()),
+            Alert::error("startup-error", self.0.clone())
+                .title("Não foi possível abrir o aplicativo"),
         )
     }
 }

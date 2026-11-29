@@ -1,16 +1,22 @@
 //! Backoffice desktop: navegação persistente e áreas de trabalho independentes.
 
+mod components;
 pub mod setup;
 
+use self::components::{WorkspaceTable, empty_state, field, panel};
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{
     Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
 };
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarMode};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{IndexPath, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -31,10 +37,6 @@ const LINE: u32 = 0xdce1e8;
 const STAT_BG: u32 = 0xf4f6f9;
 const NAV_BG: u32 = 0x202637;
 const NAV_TEXT: u32 = 0xd7deeb;
-const NOTE_BG: u32 = 0xfbf4e9;
-const NOTE_FG: u32 = 0x725b36;
-const OK_BG: u32 = 0xedf6f0;
-const OK_FG: u32 = 0x39765b;
 
 const CLASS_REMINDER: &str =
     "Olá! Passando para lembrar da sua aula na Maison Lumière. Esperamos você!";
@@ -1079,8 +1081,13 @@ impl MaisonApp {
                 )
             })
             .collect();
-        panel()
-            .child(h3("Pessoas cadastradas"))
+        let table = WorkspaceTable([
+            ("Nome", 240.),
+            ("E-mail", 260.),
+            ("Telefone", 180.),
+            ("Ações", 120.),
+        ]);
+        panel("Pessoas cadastradas")
             .child(muted(
                 "Consulte ou edite os dados existentes. Novos cadastros começam em Nova matrícula ou Professores.",
             ))
@@ -1095,58 +1102,30 @@ impl MaisonApp {
                 visible.len(),
                 people.len()
             )))
-            .child(
-                div().id("contacts-table").overflow_x_scroll().child(
-                    v_flex()
-                        .min_w(px(850.))
-                        .child(
-                            h_flex()
-                                .py_2()
-                                .gap_3()
-                                .bg(rgb(STAT_BG))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(div().w(px(240.)).flex_shrink_0().child("Nome"))
-                                .child(div().w(px(260.)).flex_shrink_0().child("E-mail"))
-                                .child(div().w(px(180.)).flex_shrink_0().child("Telefone"))
-                                .child(div().flex_1().child("Ações")),
-                        )
-                        .children(visible.iter().enumerate().map(|(index, person)| {
-                            let id = person.id.clone();
-                            h_flex()
-                                .py_2()
-                                .gap_3()
-                                .border_b_1()
-                                .border_color(rgb(LINE))
-                                .when(index % 2 == 1, |row| row.bg(rgb(0xfafbfd)))
-                                .child(div().w(px(240.)).flex_shrink_0().child(person.name.clone()))
-                                .child(
-                                    div()
-                                        .w(px(260.))
-                                        .flex_shrink_0()
-                                        .child(person.email.clone().unwrap_or_else(|| "—".into())),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(180.))
-                                        .flex_shrink_0()
-                                        .child(person.phone.clone().unwrap_or_else(|| "—".into())),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!("edit-contact-{id}")))
-                                        .label("Editar")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_contact_editor(&id, window, cx);
-                                        })),
-                                )
-                        })),
-                ),
-            )
+            .when(!visible.is_empty(), |this| {
+                this.child(table.render(
+                    "contacts-table",
+                    "Pessoas cadastradas",
+                    visible.iter().map(|person| {
+                        let id = person.id.clone();
+                        table.row(SharedString::from(id.clone()), [
+                            div().child(person.name.clone()),
+                            div().child(person.email.clone().unwrap_or_else(|| "—".into())),
+                            div().child(person.phone.clone().unwrap_or_else(|| "—".into())),
+                            div().child(Button::new("edit-contact").small().label("Editar")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_contact_editor(&id, window, cx);
+                                }))),
+                        ])
+                    }),
+                ))
+            })
             .when(visible.is_empty(), |this| {
-                this.child(div().py_6().child(muted(if people.is_empty() {
+                this.child(empty_state(if people.is_empty() {
                     "Nenhuma pessoa cadastrada. Comece em Nova matrícula ou Professores."
                 } else {
                     "Nenhuma pessoa encontrada. Altere ou limpe a busca."
-                })))
+                }))
             })
             .into_any_element()
     }
@@ -1164,8 +1143,7 @@ impl MaisonApp {
     }
 
     fn render_contact_editor(&self, cx: &Context<Self>) -> impl IntoElement {
-        panel()
-            .child(h3("Editar pessoa"))
+        panel("Editar pessoa")
             .child(muted(
                 "O responsável por uma conta de cobrança precisa ter CPF, e-mail e telefone.",
             ))
@@ -1275,8 +1253,7 @@ impl MaisonApp {
         let person_account = selected(&self.finance.account_person, cx)
             .and_then(|i| state.people.get(i))
             .and_then(|p| state.billing_account_for(&p.id));
-        panel()
-            .child(h3("Contas de cobrança"))
+        panel("Contas de cobrança")
             .child(muted("Uma conta tem um responsável e pode reunir várias pessoas. Mudanças valem apenas para novas cobranças."))
             .child(
                 grid()
@@ -1391,6 +1368,13 @@ impl MaisonApp {
         let student_account = selected(&self.finance.student, cx)
             .and_then(|i| state.registrations.get(i))
             .map(|m| state.billing_account_for(&m.person_id));
+        let table = WorkspaceTable([
+            ("Aluno / competência", 250.),
+            ("Vencimento", 105.),
+            ("Valor líquido", 150.),
+            ("Situação", 100.),
+            ("Pagamento", 190.),
+        ]);
         let rows = state.charges.iter().rev().map(|c| {
             let name = state
                 .person(&c.student_id)
@@ -1399,16 +1383,11 @@ impl MaisonApp {
             let payer = state.person(&c.payer_id);
             let account = state.billing_account(&c.billing_account_id);
             let id = c.id.clone();
-            h_flex()
-                .items_start()
-                .gap_3()
-                .py_3()
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .child(
+            table.row(
+                SharedString::from(id.clone()),
+                [
                     v_flex()
-                        .w(px(240.))
-                        .flex_shrink_0()
+                        .w_full()
                         .child(name.to_owned())
                         .child(small(c.description.clone()))
                         .when_some(account, |this, a| {
@@ -1417,31 +1396,16 @@ impl MaisonApp {
                         .when_some(payer, |this, p| {
                             this.child(small(format!("Responsável na emissão: {}", p.name)))
                         }),
-                )
-                .child(
-                    div()
-                        .w(px(100.))
-                        .flex_shrink_0()
-                        .child(c.due.format("%d/%m/%Y").to_string()),
-                )
-                .child(
+                    div().child(c.due.format("%d/%m/%Y").to_string()),
                     v_flex()
-                        .w(px(150.))
-                        .flex_shrink_0()
                         .child(brl(c.net()))
                         .child(small(format!("Desconto: {}", brl(c.discount)))),
-                )
-                .child(div().w(px(80.)).flex_shrink_0().child(status_badge(
-                    c.status(today),
-                    match c.status(today) {
-                        "Paga" => (OK_BG, OK_FG),
-                        "Vencida" => (0xfcebed, 0x9c3044),
-                        _ => (NOTE_BG, NOTE_FG),
-                    },
-                )))
-                .child(
+                    div().child(match c.status(today) {
+                        status @ "Paga" => Tag::success().child(status),
+                        status @ "Vencida" => Tag::danger().child(status),
+                        status => Tag::warning().child(status),
+                    }),
                     v_flex()
-                        .flex_1()
                         .when_some(c.payment.as_ref(), |this, p| {
                             this.child(small(format!(
                                 "{} · {}",
@@ -1451,14 +1415,16 @@ impl MaisonApp {
                         })
                         .when(c.payment.is_none(), |this| {
                             this.child(
-                                Button::new(SharedString::from(format!("settle-{}", c.id)))
+                                Button::new("settle-charge")
+                                    .small()
                                     .label("Registrar pagamento")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.settle_charge(&id, window, cx)
                                     })),
                             )
                         }),
-                )
+                ],
+            )
         });
         v_flex()
             .gap_3()
@@ -1472,8 +1438,7 @@ impl MaisonApp {
             )
             .when(self.page == Page::NewCharge, |this| {
                 this.child(
-                    panel()
-                        .child(h3("Nova cobrança / mensalidade"))
+                    panel("Nova cobrança / mensalidade")
                         .child(field(
                             "Aluno",
                             Select::new(&self.finance.student).placeholder("Selecione"),
@@ -1511,8 +1476,7 @@ impl MaisonApp {
             })
             .when(self.page == Page::Receivables, |this| {
                 this.child(
-                panel()
-                    .child(h3("Dados para baixa manual"))
+                panel("Dados para baixa manual")
                     .child(muted(
                         "Preencha a data e a forma abaixo, depois clique na cobrança que foi paga.",
                     ))
@@ -1529,34 +1493,14 @@ impl MaisonApp {
                     ),
             )
             .child(
-                panel()
-                    .child(h3("Cobranças"))
+                panel("Cobranças")
                     .child(muted(
                         "Baixa manual integral. Nenhuma cobrança é enviada ao banco.",
                     ))
-                    .child(
-                        div().id("charges-table").overflow_x_scroll().child(
-                            v_flex()
-                                .min_w(px(900.))
-                                .child(
-                                    h_flex()
-                                        .gap_3()
-                                        .py_2()
-                                        .bg(rgb(STAT_BG))
-                                        .border_b_1()
-                                        .border_color(rgb(LINE))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(div().w(px(240.)).child("Aluna / competência"))
-                                        .child(div().w(px(100.)).child("Vencimento"))
-                                        .child(div().w(px(150.)).child("Valor líquido"))
-                                        .child(div().w(px(80.)).child("Situação"))
-                                        .child(div().flex_1().child("Pagamento")),
-                                )
-                                .children(rows),
-                        ),
-                    )
-                    .when(self.service.state().charges.is_empty(), |this| {
-                        this.child(div().py_4().child(muted("Nenhuma cobrança cadastrada.")))
+                    .when_else(state.charges.is_empty(), |this| {
+                        this.child(empty_state("Nenhuma cobrança cadastrada."))
+                    }, |this| {
+                        this.child(table.render("charges-table", "Cobranças", rows))
                     }),
             )
             })
@@ -1586,8 +1530,7 @@ impl MaisonApp {
                 .unwrap_or_default(),
         };
 
-        panel()
-            .child(h3("Dados da matrícula"))
+        panel("Dados da matrícula")
             .child(muted("Campos com * são obrigatórios. O cadastro será salvo neste computador."))
             .child(field("Pessoa", Select::new(&f.person).placeholder("Novo cadastro")))
             .when(selected(&f.person, cx).unwrap_or(0) == 0, |this| this.child(grid()
@@ -1631,11 +1574,11 @@ impl MaisonApp {
                     .label("Autorizo o uso de imagem (opcional).")
                     .checked(f.image_consent)
                     .on_click(cx.listener(|this, v: &bool, _, cx| { this.form.image_consent = *v; cx.notify() }))))
-            .child(note(format!(
+            .child(Alert::info("registration-fee-note", format!(
                 "A taxa de matrícula de {} é devida uma única vez, ao se tornar aluno. A inscrição na turma exige o aceite do contrato.",
                 money(data::REGISTRATION_FEE)
             )))
-            .when(class.is_some() && scheduled.is_none_or(|(_, s)| matches!(s, data::ClassSchedule::Recurring { .. })), |this| this.child(note(format!(
+            .when(class.is_some() && scheduled.is_none_or(|(_, s)| matches!(s, data::ClassSchedule::Recurring { .. })), |this| this.child(Alert::info("trial-class-note", format!(
                 "Aula experimental: {}, com crédito integral na primeira mensalidade se a matrícula for efetivada em até 5 dias corridos.",
                 money(data::TRIAL_CLASS_FEE)
             ))))
@@ -1645,121 +1588,107 @@ impl MaisonApp {
                 .child(Button::new("limpar").label("Limpar formulário")
                     .on_click(cx.listener(|this, _, window, cx| this.reset_form(window, cx)))))
             .when_some(f.feedback.clone(), |this, msg| {
-                this.child(div().mt_3().p_3().rounded_lg().bg(rgb(OK_BG)).text_color(rgb(OK_FG)).child(msg))
+                this.child(Alert::success("enrollment-saved", msg).mt_3())
             })
     }
 
     fn render_students(&self) -> impl IntoElement {
         let rows = students_with_classes(self.service.state());
-        panel()
-            .child(h3("Alunos por turma"))
+        let table = WorkspaceTable([("Nome", 220.), ("Turmas", 260.), ("Telefone", 160.)]);
+        panel("Alunos por turma")
             .child(small(format!("{} alunos", rows.len())))
-            .child(
-                div().id("students-table").overflow_x_scroll().child(
-                    v_flex()
-                        .min_w(px(690.))
-                        .child(
-                            student_row("Nome", "Turmas", "Telefone")
-                                .bg(rgb(STAT_BG))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .children(rows.iter().enumerate().map(|(index, (person, classes))| {
-                            student_row(
-                                &person.name,
-                                classes.join(", "),
-                                person.phone.as_deref().unwrap_or("—"),
-                            )
-                            .when(index % 2 == 1, |row| row.bg(rgb(0xfafbfd)))
-                        })),
-                ),
-            )
-            .when(rows.is_empty(), |this| {
-                this.child(div().py_6().child(muted(
+            .when_else(
+                rows.is_empty(),
+                |this| {
+                    this.child(empty_state(
                     "Nenhum aluno inscrito em uma turma. Use Cadastrar novo aluno para começar.",
-                )))
-            })
+                ))
+                },
+                |this| {
+                    this.child(table.render(
+                        "students-table",
+                        "Alunos por turma",
+                        rows.iter().map(|(person, classes)| {
+                            table.row(
+                                SharedString::from(person.id.clone()),
+                                [
+                                    div().child(person.name.clone()),
+                                    div().child(classes.join(", ")),
+                                    div().child(person.phone.clone().unwrap_or_else(|| "—".into())),
+                                ],
+                            )
+                        }),
+                    ))
+                },
+            )
     }
 
     fn render_admin(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.service.state().enrollment_forms();
         let confirmed = entries.iter().filter(|m| m.is_confirmed()).count();
         let query = value(&self.enrollment_search, cx).to_lowercase();
-        // Keep original indices: actions address the service's unfiltered list.
-        let visible: Vec<_> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                self.enrollment_filter.matches(entry.is_confirmed())
-                    && matches_search(&query, &[&entry.name, &entry.class, &entry.whatsapp])
-            })
-            .collect();
+        let visible: Vec<_> =
+            visible_enrollments(&entries, self.enrollment_filter, &query).collect();
         let visible_count = visible.len();
 
-        let header = table_row(true).children(
-            [
-                "Aluna",
-                "Turma / dias",
-                "Contato",
-                "Valor",
-                "Pagamento",
-                "Status",
-                "Ações",
-            ]
-            .iter()
-            .enumerate()
-            .map(|(i, h)| {
-                cell(i)
-                    .text_color(rgb(PLUM_DARK))
-                    .font_weight(FontWeight::BOLD)
-                    .child(*h)
-            }),
-        );
+        let table = WorkspaceTable([
+            ("Aluno", 175.),
+            ("Turma / dias", 195.),
+            ("Contato", 135.),
+            ("Valor", 95.),
+            ("Pagamento", 115.),
+            ("Situação", 235.),
+            ("Ações", 205.),
+        ]);
         let rows = visible.into_iter().map(|(ix, m)| {
             let mut class_details = format!("{} · {} {}", m.plan, m.days, m.schedule);
             if let Some(days) = m.private_days {
                 class_details.push_str(&format!(" · {days} dia(s) contratado(s)"));
             }
-            table_row(false)
-                .when(ix % 2 == 1, |row| row.bg(rgb(0xfafbfd)))
-                .child(
-                    cell(0)
+            table.row(
+                SharedString::from(m.id.clone()),
+                [
+                    v_flex()
+                        .w_full()
                         .child(m.name.clone())
                         .child(small(m.created_at.clone())),
-                )
-                .child(cell(1).child(m.class.clone()).child(small(class_details)))
-                .child(cell(2).child(m.whatsapp.clone()))
-                .child(cell(3).child(money(m.amount)))
-                .child(cell(4).child(m.payment_method.clone()))
-                .child(cell(5).child(status_badge(
-                    &m.status,
-                    if m.is_confirmed() {
-                        (OK_BG, OK_FG)
-                    } else {
-                        (NOTE_BG, NOTE_FG)
-                    },
-                )))
-                .child(
-                    cell(6).child(
-                        h_flex()
-                            .gap_1()
-                            .flex_wrap()
-                            .child(
-                                Button::new(("status", ix))
-                                    .label("Alterar status")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.toggle_status(ix, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new(("excluir", ix))
-                                    .danger()
-                                    .label("Excluir")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.remove_entry(ix, window, cx)
-                                    })),
-                            ),
+                    v_flex()
+                        .w_full()
+                        .child(m.class.clone())
+                        .child(small(class_details)),
+                    div().child(m.whatsapp.clone()),
+                    div().child(money(m.amount)),
+                    div().child(m.payment_method.clone()),
+                    div().child(
+                        if m.is_confirmed() {
+                            Tag::success()
+                        } else {
+                            Tag::warning()
+                        }
+                        .child(m.status.clone()),
                     ),
-                )
+                    h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .child(
+                            Button::new("status")
+                                .small()
+                                .label("Alterar status")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.toggle_status(ix, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("excluir")
+                                .small()
+                                .danger()
+                                .label("Excluir")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.remove_entry(ix, window, cx)
+                                })),
+                        ),
+                ],
+            )
         });
 
         v_flex()
@@ -1773,8 +1702,7 @@ impl MaisonApp {
                     .child(stat(entries.len() - confirmed, "Aguardando")),
             )
             .child(
-                panel()
-                    .child(h3("Inscrições em turmas"))
+                panel("Inscrições em turmas")
                     .child(
                         h_flex()
                             .gap_2()
@@ -1794,6 +1722,7 @@ impl MaisonApp {
                                         filter as usize
                                     )))
                                     .label(label)
+                                    .toggled(self.enrollment_filter == filter)
                                     .when(self.enrollment_filter == filter, |button| {
                                         button.primary()
                                     })
@@ -1808,40 +1737,31 @@ impl MaisonApp {
                         "{visible_count} de {} inscrições · exportação CSV inclui todas",
                         entries.len()
                     )))
-                    .child(
-                        div()
-                            .id("enrollments-table")
-                            .overflow_x_scroll()
-                            .child(v_flex().min_w(px(1120.)).child(header).children(rows)),
-                    )
+                    .when(visible_count > 0, |this| {
+                        this.child(table.render("enrollments-table", "Inscrições em turmas", rows))
+                    })
                     .when(!entries.is_empty() && visible_count == 0, |this| {
-                        this.child(div().py_6().child(muted(
+                        this.child(empty_state(
                             "Nenhuma inscrição encontrada. Altere a busca ou selecione Todas.",
-                        )))
+                        ))
                     })
                     .when(entries.is_empty(), |this| {
                         this.child(
-                            v_flex()
-                                .items_center()
-                                .py_6()
-                                .gap_3()
-                                .child(muted("Nenhuma inscrição em turma cadastrada."))
-                                .child(
-                                    Button::new("first-enrollment")
-                                        .primary()
-                                        .label("Cadastrar primeira inscrição")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_enrollment(cx);
-                                        })),
-                                ),
+                            empty_state("Nenhuma inscrição em turma cadastrada.").child(
+                                Button::new("first-enrollment")
+                                    .primary()
+                                    .label("Cadastrar primeira inscrição")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_enrollment(cx);
+                                    })),
+                            ),
                         )
                     }),
             )
     }
 
     fn render_messages(&self, cx: &Context<Self>) -> impl IntoElement {
-        panel()
-            .child(h3("Lembretes para WhatsApp"))
+        panel("Lembretes para WhatsApp")
             .child(muted(
                 "Copie e envie manualmente. O sistema não dispara mensagens sozinho.",
             ))
@@ -1896,8 +1816,7 @@ impl MaisonApp {
         v_flex()
             .gap_3()
             .child(
-                panel()
-                    .child(h3("Cadastrar professor"))
+                panel("Cadastrar professor")
                     .child(field(
                         "Pessoa",
                         Select::new(&self.teacher_person).placeholder("Novo cadastro"),
@@ -1920,10 +1839,9 @@ impl MaisonApp {
                     ),
             )
             .child(
-                panel()
-                    .child(h3("Professores cadastrados"))
+                panel("Professores cadastrados")
                     .when(store.teachers.is_empty(), |this| {
-                        this.child(muted("Nenhum professor cadastrado."))
+                        this.child(empty_state("Nenhum professor cadastrado."))
                     })
                     .children(
                         store
@@ -1949,6 +1867,7 @@ impl MaisonApp {
         let editing = cf.editing.is_some();
         let kind = selected(&cf.kind, cx).unwrap_or(0);
         let state = self.service.state();
+        let table = WorkspaceTable([("Turma", 275.), ("Valor", 220.), ("Ações", 155.)]);
         let rows = state.classes.iter().enumerate().map(|(ix, t)| {
             let cat = if t.is_for_children() {
                 "Infantil"
@@ -1968,40 +1887,34 @@ impl MaisonApp {
                 .schedule
                 .as_ref()
                 .map_or("mês (referência)", data::ClassSchedule::unit);
-            h_flex()
-                .py_2()
-                .gap_2()
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .child(
+            table.row(
+                SharedString::from(t.id.clone()),
+                [
                     v_flex()
-                        .flex_1()
+                        .w_full()
                         .child(t.name().to_string())
                         .child(small(teacher.to_string()))
                         .child(small(schedule)),
-                )
-                .child(
-                    div()
-                        .w(px(260.))
-                        .child(format!("{cat} · {} / {unit}", money(t.amount))),
-                )
-                .child(
+                    div().child(format!("{cat} · {} / {unit}", money(t.amount))),
                     h_flex()
                         .gap_1()
-                        .w(px(180.))
-                        .child(Button::new(("edit", ix)).label("Editar").on_click(
+                        .child(Button::new("edit-class").small().label("Editar").on_click(
                             cx.listener(move |this, _, window, cx| this.edit_class(ix, window, cx)),
                         ))
-                        .child(Button::new(("del", ix)).danger().label("Excluir").on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.delete_class(ix, window, cx)
-                            }),
-                        )),
-                )
+                        .child(
+                            Button::new("delete-class")
+                                .small()
+                                .danger()
+                                .label("Excluir")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.delete_class(ix, window, cx)
+                                })),
+                        ),
+                ],
+            )
         });
 
-        panel()
-            .child(h2("Turmas e valores"))
+        panel("Turmas e valores")
             .child(muted("Turmas recorrentes têm dias fixos toda semana. Turmas especiais têm horário fixo diário entre as datas inicial e final, inclusive."))
             .child(grid()
                 .child(field("Nome da turma/modalidade", Input::new(&cf.name)))
@@ -2021,15 +1934,15 @@ impl MaisonApp {
                     .on_click(cx.listener(|this, _, window, cx| this.save_class(window, cx))))
                 .when(editing, |this| this.child(Button::new("cancel-edit").label("Cancelar edição")
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_class_edit(window, cx))))))
-            .child(v_flex().mt_4()
-                .child(h_flex().py_2().gap_2().border_b_1().border_color(rgb(LINE)).text_color(rgb(PLUM_DARK)).font_weight(FontWeight::BOLD)
-                    .child(div().flex_1().child("Turma"))
-                    .child(div().w(px(260.)).child("Valor"))
-                    .child(div().w(px(180.)).child("Ação")))
-                .children(rows))
-            .child(div().mt_4().child(note(
-                "Valores iniciais são referências editáveis, não uma tabela definitiva. Confirme os preços e horários oficiais antes de divulgar.".into(),
-            )))
+            .when_else(state.classes.is_empty(), |this| {
+                this.child(empty_state("Nenhuma turma cadastrada. Use Adicionar turma para começar."))
+            }, |this| {
+                this.child(table.render("classes-table", "Turmas e valores", rows).mt_3())
+            })
+            .child(Alert::info(
+                "class-values-note",
+                "Valores iniciais são referências editáveis, não uma tabela definitiva. Confirme os preços e horários oficiais antes de divulgar.",
+            ).mt_2())
     }
 }
 
@@ -2186,10 +2099,10 @@ impl Render for MaisonApp {
                             .child(toolbar)
                             .child(
                                 div()
-                                    .id(("workspace", self.page as usize))
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
+                                    .overflow_y_scrollbar()
+                                    .id(("workspace", self.page as usize))
                                     .child(v_flex().w_full().p_5().child(content)),
                             )
                             .when(self.page == Page::Students, |this| {
@@ -2215,20 +2128,15 @@ impl Render for MaisonApp {
                     ),
             )
             .child(
-                h_flex()
-                    .justify_between()
-                    .gap_3()
+                StatusBar::new()
                     .px_4()
                     .py_2()
-                    .bg(rgb(0xffffff))
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .text_xs()
-                    .child(div().child(format!(
-                        "{} matrículas · {} turmas · Ctrl+N: nova matrícula",
+                    .left(format!(
+                        "{} matrículas · {} turmas",
                         self.service.state().registrations.len(),
                         self.service.state().classes.len()
-                    ))),
+                    ))
+                    .right("Ctrl+N: nova matrícula"),
             )
     }
 }
@@ -2292,18 +2200,6 @@ fn students_with_classes(store: &Store) -> Vec<(&data::Person, Vec<&str>)> {
         .collect();
     rows.sort_by_cached_key(|(person, _)| person.name.to_lowercase());
     rows
-}
-
-fn student_row(name: &str, classes: impl Into<SharedString>, phone: &str) -> Div {
-    h_flex()
-        .gap_3()
-        .px_2()
-        .py_2()
-        .border_b_1()
-        .border_color(rgb(LINE))
-        .child(div().w(px(230.)).flex_shrink_0().child(name.to_owned()))
-        .child(div().flex_1().min_w_0().child(classes.into()))
-        .child(div().w(px(150.)).flex_shrink_0().child(phone.to_owned()))
 }
 
 fn sidebar_row(id: SharedString, title: &'static str, selected: bool, cx: &App) -> Button {
@@ -2374,16 +2270,6 @@ fn person_label(p: &data::Person) -> SharedString {
     format!("{} · {}", p.name, p.id.chars().take(8).collect::<String>()).into()
 }
 
-fn panel() -> Div {
-    v_flex()
-        .bg(rgb(0xffffff))
-        .border_1()
-        .border_color(rgb(LINE))
-        .rounded_md()
-        .p_4()
-        .gap_1()
-}
-
 fn h2(text: &str) -> Div {
     div()
         .text_size(px(17.))
@@ -2412,21 +2298,6 @@ fn grid() -> Div {
     h_flex().flex_wrap().gap_3().items_start()
 }
 
-fn field(label: &str, el: impl IntoElement) -> Div {
-    v_flex()
-        .flex_1()
-        .min_w(px(210.))
-        .gap_1()
-        .mt_3()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .child(label.to_string()),
-        )
-        .child(el)
-}
-
 fn readonly(text: String) -> Div {
     div()
         .px_3()
@@ -2436,16 +2307,6 @@ fn readonly(text: String) -> Div {
         .border_1()
         .border_color(rgb(0xdcd3df))
         .bg(rgb(STAT_BG))
-        .child(text)
-}
-
-fn note(text: String) -> Div {
-    div()
-        .p_3()
-        .rounded_lg()
-        .bg(rgb(NOTE_BG))
-        .text_color(rgb(NOTE_FG))
-        .text_sm()
         .child(text)
 }
 
@@ -2477,6 +2338,18 @@ fn matches_search(query: &str, fields: &[&str]) -> bool {
         fields
             .iter()
             .any(|field| field.to_lowercase().contains(word))
+    })
+}
+
+fn visible_enrollments<'a>(
+    entries: &'a [EnrollmentForm],
+    filter: EnrollmentFilter,
+    query: &'a str,
+) -> impl Iterator<Item = (usize, &'a EnrollmentForm)> {
+    // Enumerate before filtering: row actions use the index in the service.
+    entries.iter().enumerate().filter(move |(_, entry)| {
+        filter.matches(entry.is_confirmed())
+            && matches_search(query, &[&entry.name, &entry.class, &entry.whatsapp])
     })
 }
 
@@ -2552,6 +2425,28 @@ mod workspace_tests {
     }
 
     #[test]
+    fn filtered_enrollment_rows_keep_their_service_index() {
+        use super::{EnrollmentForm, data, visible_enrollments};
+
+        let entries = [
+            ("Ana", "Ballet", data::STATUS_CONFIRMED),
+            ("Bia", "Jazz", data::STATUS_PENDING),
+            ("Caio", "Ballet", data::STATUS_PENDING),
+        ]
+        .map(|(name, class, status)| EnrollmentForm {
+            name: name.into(),
+            class: class.into(),
+            status: status.into(),
+            ..Default::default()
+        });
+
+        let rows: Vec<_> = visible_enrollments(&entries, EnrollmentFilter::Waiting, "ballet")
+            .map(|(index, entry)| (index, entry.name.as_str()))
+            .collect();
+        assert_eq!(rows, [(2, "Caio")]);
+    }
+
+    #[test]
     fn contact_search_supports_email_and_missing_contacts() {
         assert!(matches_search(
             "ana example",
@@ -2563,47 +2458,26 @@ mod workspace_tests {
     }
 }
 
-fn status_badge(label: &str, (background, foreground): (u32, u32)) -> Div {
-    div()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .bg(rgb(background))
-        .text_color(rgb(foreground))
-        .child(label.to_owned())
-}
-
-const COL_W: [f32; 7] = [170., 190., 130., 90., 110., 130., 0.];
-
-fn table_row(header: bool) -> Div {
-    h_flex()
-        .items_start()
-        .gap_2()
-        .py_2()
-        .border_b_1()
-        .border_color(rgb(LINE))
-        .text_sm()
-        .when(header, |d| d.mt_1().bg(rgb(STAT_BG)))
-}
-
-fn cell(col: usize) -> Div {
-    let d = v_flex();
-    if COL_W[col] > 0. {
-        d.w(px(COL_W[col])).flex_shrink_0()
-    } else {
-        d.flex_1().min_w(px(150.))
-    }
-}
-
-/// Aplica o roxo da marca aos componentes (botões primários, foco, seleção).
+/// Aplica a paleta Maison aos componentes do Kit.
 pub fn apply_brand_theme(cx: &mut App) {
     use gpui_kit::component::Theme;
     Theme::update(cx, |t| {
         let plum: Hsla = rgb(PLUM_DARK).into();
         let plum_dark: Hsla = rgb(0x50366e).into();
         let white: Hsla = rgb(0xffffff).into();
+        t.font_family = "Segoe UI".into();
+        t.foreground = rgb(INK).into();
+        t.muted_foreground = rgb(MUTED).into();
+        t.border = rgb(LINE).into();
+        t.group_box_foreground = t.foreground;
+        t.table = white;
+        t.table_head = rgb(STAT_BG).into();
+        t.table_head_foreground = t.foreground;
+        t.table_row_border = t.border;
+        t.status_bar = white;
+        t.status_bar_border = t.border;
+        t.scrollbar_mode = ScrollbarMode::Always;
+        t.warning_foreground = rgb(0x332300).into();
         t.primary = plum;
         t.primary_hover = plum_dark;
         t.primary_active = plum_dark;

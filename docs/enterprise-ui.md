@@ -28,12 +28,25 @@ estoque, vendas, sincronização ou indicadores fictícios.
 - Rótulos de situação continuam legíveis sem interpretação de cores.
 - Nenhuma mudança no modelo de dados, nas regras de cobrança ou na persistência.
 
+## Componentes
+
+O backoffice e a configuração inicial compartilham os campos e painéis do GPUI
+Kit. As tabelas de matrículas, alunos, pessoas, cobranças e turmas usam `Table`
+com rolagem horizontal; o cabeçalho, as células e a largura mínima partem da
+mesma definição de colunas. As ações continuam associadas ao registro de origem,
+mesmo quando a busca ou o filtro escondem outras linhas.
+
+Avisos, estados vazios, etiquetas de situação e barra de status usam `Alert`,
+`Empty`, `Tag` e `StatusBar`. A navegação mantém os botões do Kit, incluindo foco
+e acionamento por teclado.
+
 ## Revisão manual no desktop
 
-Este roteiro ainda deve ser executado na janela nativa:
+Use uma base de teste para este roteiro na janela nativa:
 
 1. Conferir legibilidade, foco por teclado e navegação em janela de 1024 × 768
-   e em uma janela maior; tabelas largas devem permitir rolagem horizontal.
+   e em uma janela maior; arrastar a barra horizontal até alcançar as ações da
+   última coluna e verificar a rolagem vertical da página.
 2. Buscar uma inscrição que não seja a primeira e alterar seu status; confirmar
    que somente a inscrição escolhida mudou. Repetir exclusão em uma base de teste.
 3. Combinar busca e filtros, verificar lista vazia e conferir contador.
@@ -43,3 +56,5 @@ Este roteiro ainda deve ser executado na janela nativa:
 6. Criar contato, conta e cobrança em uma base de teste. Registrar pagamento em
    Cobranças e pagamentos e verificar os indicadores e o rótulo de situação.
 7. Conferir Ctrl+N, Ctrl+1, Ctrl+2 e retorno de Nova matrícula à listagem.
+8. Na configuração inicial, adicionar duas turmas, editar os campos de ambas
+   e remover uma delas; verificar que os campos da outra mantêm os valores.
