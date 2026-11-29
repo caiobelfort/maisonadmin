@@ -1,13 +1,12 @@
 //! Backoffice desktop: navegação persistente e áreas de trabalho independentes.
 
 mod components;
+mod dashboard;
 pub mod setup;
 
 use self::components::{WorkspaceTable, empty_state, field, panel};
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{
-    Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
-};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
@@ -32,11 +31,10 @@ type Sel = Entity<SelectState<Items>>;
 const INK: u32 = 0x202938;
 const MUTED: u32 = 0x596579;
 const PLUM_DARK: u32 = 0x624782;
-const CREAM: u32 = 0xf2f4f7;
+const CREAM: u32 = 0xeeedf2;
 const LINE: u32 = 0xdce1e8;
 const STAT_BG: u32 = 0xf4f6f9;
-const NAV_BG: u32 = 0x202637;
-const NAV_TEXT: u32 = 0xd7deeb;
+const NAV_SELECTION: u32 = 0xe7dff0;
 
 const CLASS_REMINDER: &str =
     "Olá! Passando para lembrar da sua aula na Maison Lumière. Esperamos você!";
@@ -236,6 +234,7 @@ impl SearchableListItem for TeacherOption {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Dashboard,
     Enrollments,
     Students,
     NewEnrollment,
@@ -266,7 +265,8 @@ impl EnrollmentFilter {
 }
 
 impl Page {
-    const NAVIGATION: [Self; 9] = [
+    const NAVIGATION: [Self; 10] = [
+        Self::Dashboard,
         Self::Enrollments,
         Self::Students,
         Self::Receivables,
@@ -280,6 +280,7 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
+            Self::Dashboard => "Agenda",
             Self::Enrollments => "Matrículas",
             Self::Students => "Alunos",
             Self::NewEnrollment => "Nova matrícula",
@@ -295,6 +296,7 @@ impl Page {
 
     fn description(self) -> &'static str {
         match self {
+            Self::Dashboard => "Consulte os horários das turmas e o resumo de cobranças.",
             Self::Enrollments => "Consulte os cadastros e acompanhe a confirmação das vagas.",
             Self::Students => "Consulte os alunos inscritos em pelo menos uma turma.",
             Self::NewEnrollment => "Cadastre os dados da aluna e as condições da matrícula.",
@@ -324,6 +326,7 @@ pub struct MaisonApp {
     service: Service,
     finance: FinanceForm,
     page: Page,
+    agenda_date: Option<chrono::NaiveDate>,
     enrollment_return: Page,
     enrollment_search: Entity<InputState>,
     enrollment_filter: EnrollmentFilter,
@@ -595,7 +598,8 @@ impl MaisonApp {
             focus_handle: cx.focus_handle(),
             finance,
             service,
-            page: Page::Enrollments,
+            page: Page::Dashboard,
+            agenda_date: None,
             enrollment_return: Page::Enrollments,
             enrollment_search,
             enrollment_filter: EnrollmentFilter::All,
@@ -1947,8 +1951,9 @@ impl MaisonApp {
 }
 
 impl Render for MaisonApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.page {
+            Page::Dashboard => self.render_dashboard(window, cx).into_any_element(),
             Page::NewEnrollment => self.render_form(cx).into_any_element(),
             Page::Enrollments => self.render_admin(cx).into_any_element(),
             Page::Students => self.render_students().into_any_element(),
@@ -1963,10 +1968,10 @@ impl Render for MaisonApp {
             .w(px(224.))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(NAV_BG))
-            .text_color(rgb(NAV_TEXT))
+            .bg(rgb(CREAM))
+            .text_color(rgb(MUTED))
             .border_r_1()
-            .border_color(rgb(NAV_BG))
+            .border_color(rgb(LINE))
             .child(
                 v_flex()
                     .p_4()
@@ -1977,10 +1982,10 @@ impl Render for MaisonApp {
                         div()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xffffff))
+                            .text_color(rgb(INK))
                             .child("Maison Lumière"),
                     )
-                    .child(div().text_xs().child("GESTÃO ADMINISTRATIVA")),
+                    .child(div().text_xs().child("Gestão administrativa")),
             )
             .child(
                 v_flex()
@@ -1997,7 +2002,7 @@ impl Render for MaisonApp {
                     .gap_1()
                     .border_t_1()
                     .border_color(rgb(LINE))
-                    .child(div().text_xs().child("BASE LOCAL"))
+                    .child(div().text_xs().child("Base local"))
                     .child(div().text_xs().child("Dados neste computador"))
                     .child(
                         div()
@@ -2011,8 +2016,12 @@ impl Render for MaisonApp {
             .gap_3()
             .px_5()
             .py_4()
-            .bg(rgb(0xffffff))
-            .border_b_1()
+            .bg(rgb(if self.page == Page::Dashboard {
+                CREAM
+            } else {
+                0xffffff
+            }))
+            .when(self.page != Page::Dashboard, |this| this.border_b_1())
             .border_color(rgb(LINE))
             .child(
                 v_flex()
@@ -2205,22 +2214,22 @@ fn students_with_classes(store: &Store) -> Vec<(&data::Person, Vec<&str>)> {
 fn sidebar_row(id: SharedString, title: &'static str, selected: bool, cx: &App) -> Button {
     // Configure the variant; Button already registers the GPUI hover style.
     let style = ButtonCustomVariant::new(cx)
-        .foreground(rgb(if selected { 0xffffff } else { NAV_TEXT }).into())
-        .hover(rgb(0x30394d).into())
-        .active(rgb(0x394155).into());
+        .foreground(rgb(if selected { PLUM_DARK } else { INK }).into())
+        .hover(rgb(0xeae5f0).into())
+        .active(rgb(NAV_SELECTION).into());
     Button::new(id)
         .custom(style)
-        .rounded(ButtonRounded::None)
         .cursor_pointer()
         .w_full()
         .accessibility_label(title)
-        .child(div().w_full().text_left().child(title))
-        .when(selected, |button| {
-            button
-                .bg(rgb(0x30394d))
-                .border_l_2()
-                .border_color(rgb(0xb59bd9))
-        })
+        .child(
+            div()
+                .w_full()
+                .text_left()
+                .when(selected, |text| text.font_weight(FontWeight::SEMIBOLD))
+                .child(title),
+        )
+        .when(selected, |button| button.bg(rgb(NAV_SELECTION)))
 }
 
 fn student_labels(store: &Store) -> Vec<SharedString> {
