@@ -17,7 +17,13 @@ estoque, vendas, sincronização ou indicadores fictícios.
 
 ## Regras da interface
 
-- Fundo neutro, superfícies brancas, navegação escura e destaque roxo da marca.
+- Fundo neutro, superfícies brancas, navegação clara e destaque roxo da marca.
+- Agenda é a página inicial. Abre em Hoje e permite consultar dias anteriores
+  ou seguintes. Turmas recorrentes e workshops são ordenados pelo horário.
+  Janelas de aulas particulares não são reservas, e turmas sem grade fixa não
+  ganham um horário presumido.
+- O resumo financeiro da Agenda usa os mesmos totais de Cobranças e pagamentos.
+  A data selecionada altera só a grade, não a situação das cobranças.
 - Matrículas abre na listagem. Busca ignora maiúsculas/minúsculas; cada palavra
   deve aparecer em nome, turma ou telefone. Acentos e pontuação são literais.
 - Filtro de confirmação e busca se combinam. Indicadores e CSV são globais,
@@ -62,3 +68,7 @@ Use uma base de teste para este roteiro na janela nativa:
    a inscrição regular e verificar que a cobrança e a matrícula permanecem.
 9. Na configuração inicial, adicionar duas turmas, editar os campos de ambas
    e remover uma delas; verificar que os campos da outra mantêm os valores.
+10. Ao abrir o aplicativo, conferir que Agenda está selecionada e mostra Hoje.
+    Navegar entre dias com turma recorrente, workshop, aula particular e dia
+    vazio. Voltar a Hoje e confirmar que os valores do Financeiro não mudam
+    ao trocar de dia e coincidem com Cobranças e pagamentos.

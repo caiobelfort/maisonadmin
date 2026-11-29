@@ -4,8 +4,12 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 
 ## Interface desktop
 
-- Navegação lateral escura com uma lista única e a seção ativa destacada.
-- Início em **Matrículas**, com indicadores e listagem.
+- Navegação lateral clara com uma lista única e a seção ativa destacada.
+- Início na **Agenda**, que abre no dia atual e mostra turmas recorrentes,
+  workshops e, separadamente, janelas de aulas particulares (não são reservas).
+- A **Agenda** também mostra os totais de cobranças recebidas, a vencer e
+  vencidas. Consultar outro dia não altera esses totais.
+- **Matrículas** continua com indicadores e listagem.
 - Cabeçalho de Matrículas com ações de inscrição em turma e exportação CSV.
 - **Alunos** lista apenas quem tem inscrição em uma turma, com uma linha por
   aluno. **Inscrever em turma**, no rodapé à direita, abre a ficha de inscrição.
