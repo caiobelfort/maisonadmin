@@ -1,7 +1,7 @@
 //! Modelos e regras: sem GPUI, caminhos locais ou driver de banco.
 
 use anyhow::{Result, ensure};
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Datelike, Months, NaiveDate, NaiveTime};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +10,40 @@ pub const STATUS_PENDING: &str = "Aguardando pagamento/validação";
 pub const REGISTRATION_FEE_CENTS: i64 = 5000;
 pub const REGISTRATION_FEE: f64 = REGISTRATION_FEE_CENTS as f64 / 100.0;
 pub const TRIAL_CLASS_FEE: f64 = 30.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcademicCycle(u32);
+
+impl Default for AcademicCycle {
+    fn default() -> Self {
+        Self(10)
+    }
+}
+
+impl AcademicCycle {
+    pub fn new(start_day: u32) -> Result<Self> {
+        ensure!(
+            (1..=28).contains(&start_day),
+            "Informe um dia de início entre 1 e 28"
+        );
+        Ok(Self(start_day))
+    }
+
+    pub fn start_day(self) -> u32 {
+        self.0
+    }
+
+    /// O dia de virada inicia o novo ciclo e não pertence ao anterior.
+    pub fn period(self, date: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+        let boundary = date.with_day(self.0)?;
+        let start = if date < boundary {
+            boundary.checked_sub_months(Months::new(1))?
+        } else {
+            boundary
+        };
+        Some((start, start.checked_add_months(Months::new(1))?))
+    }
+}
 
 pub const DAYS: &[&str] = &[
     "Segunda e quarta",
@@ -178,6 +212,10 @@ impl Class {
         self.category == "infantil"
     }
 
+    pub fn is_regular(&self) -> bool {
+        !matches!(self.schedule, Some(ClassSchedule::Special { .. }))
+    }
+
     pub fn private_total(&self, days: u32) -> Option<f64> {
         let limit = self.schedule.as_ref()?.private_days_limit()?;
         (1..=limit)
@@ -313,6 +351,7 @@ impl EnrollmentForm {
 
 #[derive(Clone, Debug, Default)]
 pub struct Store {
+    pub academic_cycle: AcademicCycle,
     pub classes: Vec<Class>,
     pub people: Vec<Person>,
     pub teachers: Vec<Teacher>,
@@ -633,6 +672,22 @@ fn ids<'a>(values: impl Iterator<Item = &'a str>, label: &str) -> Result<HashSet
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn academic_cycle_changes_on_the_configured_day() {
+        let date = |month, day| NaiveDate::from_ymd_opt(2028, month, day).unwrap();
+        let default = AcademicCycle::default();
+        assert_eq!(default.period(date(3, 9)), Some((date(2, 10), date(3, 10))));
+        assert_eq!(
+            default.period(date(3, 10)),
+            Some((date(3, 10), date(4, 10)))
+        );
+
+        let custom = AcademicCycle::new(28).unwrap();
+        assert_eq!(custom.period(date(2, 29)), Some((date(2, 28), date(3, 28))));
+        assert!(AcademicCycle::new(0).is_err());
+        assert!(AcademicCycle::new(29).is_err());
+    }
 
     #[test]
     fn formats_currency() {

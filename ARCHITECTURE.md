@@ -64,8 +64,10 @@ Erros ao abrir o banco não são convertidos silenciosamente em dados padrão.
 - `billing_account` tem um responsável. `billing_account_member` permite várias
   pessoas na conta e limita cada pessoa a uma conta ativa. O responsável pela
   conta não precisa ser participante nem ser o responsável geral na matrícula.
-  Precisa ter e-mail e telefone cadastrados. Um aluno pode se matricular sem
-  conta, mas a emissão de cobranças exige um vínculo ativo.
+  Precisa ter e-mail e telefone cadastrados; novos vínculos de responsabilidade
+  também exigem CPF. O modelo admite matrícula sem conta, mas a ficha desktop
+  **Nova matrícula** exige responsável financeiro e grava o vínculo com a
+  conta ao salvar. Uma nova cobrança exige vínculo ativo e CPF do responsável.
   `charge` guarda o aluno, a conta e o responsável na emissão, preservando o
   histórico quando o responsável ou o vínculo ativo muda.
 

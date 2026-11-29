@@ -1,13 +1,13 @@
 //! Adaptador SeaORM para persistência transacional no SQLite.
 use super::entities::{
-    billing_account, billing_account_member, charge, class, class_enrollment, person,
-    student_registration, teacher,
+    academic_cycle_settings, billing_account, billing_account_member, charge, class,
+    class_enrollment, person, student_registration, teacher,
 };
 use crate::business::{
     Repository,
     finance::Charge,
     models::{
-        BillingAccount, BillingAccountMember, Class, ClassEnrollment, Person, Store,
+        AcademicCycle, BillingAccount, BillingAccountMember, Class, ClassEnrollment, Person, Store,
         StudentRegistration, Teacher,
     },
 };
@@ -89,7 +89,12 @@ async fn connect(dir: &Path) -> Result<DatabaseConnection> {
 }
 
 async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
+    let settings = academic_cycle_settings::Entity::find_by_id(1)
+        .one(db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Configuração do ciclo letivo indisponível"))?;
     let store = Store {
+        academic_cycle: AcademicCycle::new(settings.start_day.try_into()?)?,
         // O rowid preserva a ordem de inserção das listas sem coluna de posição.
         people: person::Entity::find()
             .order_by_asc(Expr::col(Alias::new("rowid")))
@@ -207,6 +212,12 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
 }
 
 async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
+    academic_cycle_settings::Entity::update(academic_cycle_settings::ActiveModel {
+        id: sea_orm::Unchanged(1),
+        start_day: sea_orm::Set(store.academic_cycle.start_day() as i32),
+    })
+    .exec(db)
+    .await?;
     // Substitui o estado inteiro, removendo dependentes antes dos pais.
     charge::Entity::delete_many().exec(db).await?;
     billing_account_member::Entity::delete_many()
@@ -667,12 +678,24 @@ mod tests {
             let applied = super::super::migration::Migrator::get_applied_migrations(&db)
                 .await
                 .unwrap();
-            assert_eq!(applied.len(), 2);
+            assert_eq!(applied.len(), 3);
             let schema = SchemaManager::new(&db);
             assert!(schema.has_table("billing_account").await.unwrap());
             assert!(!schema.has_table("pessoa").await.unwrap());
             db.close().await.unwrap();
         });
+    }
+
+    #[test]
+    fn academic_cycle_defaults_on_open_and_survives_reopening() {
+        let dir = Fixture::new();
+        let mut service = Service::open(Box::new(dir.repository())).unwrap();
+        assert_eq!(service.state().academic_cycle.start_day(), 10);
+        service
+            .set_academic_cycle(AcademicCycle::new(15).unwrap())
+            .unwrap();
+        let reopened = Service::open(Box::new(dir.repository())).unwrap();
+        assert_eq!(reopened.state().academic_cycle.start_day(), 15);
     }
 
     #[test]
@@ -693,6 +716,7 @@ mod tests {
         });
 
         let mut service = Service::open(Box::new(repo)).unwrap();
+        assert_eq!(service.state().academic_cycle.start_day(), 10);
         let legacy = service.state().classes[0].clone();
         assert_eq!(legacy.id, "legacy");
         assert!(legacy.schedule.is_none());

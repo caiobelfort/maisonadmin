@@ -55,6 +55,10 @@ Use uma base de teste para este roteiro na janela nativa:
    os valores devem permanecer.
 6. Criar contato, conta e cobrança em uma base de teste. Registrar pagamento em
    Cobranças e pagamentos e verificar os indicadores e o rótulo de situação.
-7. Conferir Ctrl+N, Ctrl+1, Ctrl+2 e retorno de Nova matrícula à listagem.
-8. Na configuração inicial, adicionar duas turmas, editar os campos de ambas
+7. Conferir Ctrl+N, Ctrl+1, Ctrl+2 e retorno de **Inscrever em turma** à listagem.
+   Sem turmas, conferir o atalho da ficha para **Turmas e planos**.
+8. Salvar a primeira inscrição de uma pessoa e tentar repetir na mesma turma:
+   a segunda tentativa deve ser recusada. Com uma cobrança em aberto, cancelar
+   a inscrição regular e verificar que a cobrança e a matrícula permanecem.
+9. Na configuração inicial, adicionar duas turmas, editar os campos de ambas
    e remover uma delas; verificar que os campos da outra mantêm os valores.

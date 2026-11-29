@@ -71,12 +71,12 @@ fn enrollment_uses_student_data_for_own_billing_account() {
     incomplete.cpf.clear();
     assert!(
         service
-            .enroll_with_billing(incomplete, &class, None, EnrollmentPayer::Student)
+            .enroll_with_billing(incomplete, &class, None, None, EnrollmentPayer::Student)
             .is_err()
     );
     assert!(service.state().people.is_empty());
     service
-        .enroll_with_billing(enrollment(), &class, None, EnrollmentPayer::Student)
+        .enroll_with_billing(enrollment(), &class, None, None, EnrollmentPayer::Student)
         .unwrap();
     let store = service.state();
     let student = &store.registrations[0].person_id;
@@ -110,7 +110,8 @@ fn enrollment_saves_new_payer_atomically_and_reuses_existing_account() {
                 first.clone(),
                 &class,
                 None,
-                EnrollmentPayer::New(payer.clone())
+                None,
+                EnrollmentPayer::Other(EnrollmentPerson::New(payer.clone()))
             )
             .is_err()
     );
@@ -118,16 +119,127 @@ fn enrollment_saves_new_payer_atomically_and_reuses_existing_account() {
     assert!(service.state().billing_accounts.is_empty());
     memory.borrow_mut().fail_save = false;
     service
-        .enroll_with_billing(first.clone(), &class, None, EnrollmentPayer::New(payer))
+        .enroll_with_billing(
+            first.clone(),
+            &class,
+            None,
+            None,
+            EnrollmentPayer::Other(EnrollmentPerson::New(payer)),
+        )
         .unwrap();
     let payer_id = service.state().billing_accounts[0].responsible_id.clone();
     first.name = "Outro aluno".into();
     service
-        .enroll_with_billing(first, &class, None, EnrollmentPayer::Existing(payer_id))
+        .enroll_with_billing(
+            first,
+            &class,
+            None,
+            None,
+            EnrollmentPayer::Other(EnrollmentPerson::Existing(payer_id)),
+        )
         .unwrap();
     assert_eq!(service.state().billing_accounts.len(), 1);
     assert_eq!(service.state().billing_account_members.len(), 2);
     assert_eq!(memory.borrow().writes, 2);
+}
+
+#[test]
+fn guardian_can_pay_for_multiple_students_without_duplicate_person_records() {
+    let (mut service, memory) = fixture();
+    let class = service.state().classes[0].id.clone();
+    let other_class = Class::new("Outra turma".into(), 220., "infantil".into());
+    let other_class_id = other_class.id.clone();
+    service.save_class(None, other_class).unwrap();
+    let mut student = enrollment();
+    student.cpf.clear();
+    student.email.clear();
+    student.whatsapp.clear();
+    let guardian = Person {
+        name: "Responsável".into(),
+        cpf: Some("98765432100".into()),
+        email: Some("guardian@example.test".into()),
+        phone: Some("98988888888".into()),
+        ..Default::default()
+    };
+    service
+        .enroll_with_billing(
+            student.clone(),
+            &class,
+            None,
+            Some(EnrollmentPerson::New(guardian)),
+            EnrollmentPayer::Guardian,
+        )
+        .unwrap();
+    let registration = &service.state().registrations[0];
+    let guardian_id = registration.guardian_id.clone().unwrap();
+    let student_id = registration.person_id.clone();
+
+    student.name = "Outro aluno".into();
+    service
+        .enroll_with_billing(
+            student.clone(),
+            &class,
+            None,
+            Some(EnrollmentPerson::Existing(guardian_id.clone())),
+            EnrollmentPayer::Guardian,
+        )
+        .unwrap();
+    service
+        .enroll_with_billing(
+            student,
+            &other_class_id,
+            Some(&student_id),
+            None,
+            EnrollmentPayer::Guardian,
+        )
+        .unwrap();
+
+    let store = service.state();
+    assert_eq!(store.people.len(), 3);
+    assert_eq!(store.registrations.len(), 2);
+    assert_eq!(store.billing_accounts.len(), 1);
+    assert_eq!(store.billing_accounts[0].responsible_id, guardian_id);
+    for registration in &store.registrations {
+        assert_eq!(
+            registration.guardian_id.as_deref(),
+            Some(guardian_id.as_str())
+        );
+        assert_eq!(
+            store
+                .billing_account_for(&registration.person_id)
+                .unwrap()
+                .id,
+            store.billing_accounts[0].id
+        );
+    }
+    assert_eq!(memory.borrow().writes, 4);
+}
+
+#[test]
+fn guardian_payer_requires_a_guardian_with_billing_details_without_partial_writes() {
+    let (mut service, memory) = fixture();
+    let class = service.state().classes[0].id.clone();
+    let incomplete_guardian = Person {
+        name: "Responsável".into(),
+        ..Default::default()
+    };
+    for guardian in [None, Some(EnrollmentPerson::New(incomplete_guardian))] {
+        assert!(
+            service
+                .enroll_with_billing(
+                    enrollment(),
+                    &class,
+                    None,
+                    guardian,
+                    EnrollmentPayer::Guardian
+                )
+                .is_err()
+        );
+    }
+    assert!(service.state().people.is_empty());
+    assert!(service.state().registrations.is_empty());
+    assert!(service.state().billing_accounts.is_empty());
+    assert_eq!(memory.borrow().writes, 0);
 }
 
 #[test]
@@ -181,7 +293,7 @@ fn full_workflow_without_sqlite_or_gui() {
     let (mut service, memory) = fixture();
     enroll(&mut service, enrollment()).unwrap();
     assert!(!service.state().enrollments[0].id.is_empty());
-    service.toggle_status(0).unwrap();
+    service.set_enrollment_confirmed(0, true).unwrap();
     assert!(service.state().enrollment_forms()[0].is_confirmed());
     service.add_charge(charge(&service)).unwrap();
     let id = service.state().charges[0].id.clone();
@@ -221,7 +333,7 @@ fn failures_do_not_publish_unpersisted_state() {
     memory.borrow_mut().fail_save = false;
     enroll(&mut service, enrollment()).unwrap();
     memory.borrow_mut().fail_save = true;
-    assert!(service.toggle_status(0).is_err());
+    assert!(service.set_enrollment_confirmed(0, true).is_err());
     assert!(!service.state().enrollment_forms()[0].is_confirmed());
     assert!(service.add_charge(charge(&service)).is_err());
     assert!(service.state().charges.is_empty());
@@ -433,7 +545,10 @@ fn contacts_and_teacher_share_the_person_and_class_rename_preserves_links() {
     let student = service.state().registrations[0].person_id.clone();
     f.email = "SECOND@example.test".into();
     f.whatsapp = "98 97777-7777".into();
-    enroll(&mut service, f).unwrap();
+    let other = Class::new("Outra turma".into(), 220., "infantil".into());
+    let other_id = other.id.clone();
+    service.save_class(None, other).unwrap();
+    service.enroll(f, &other_id, None).unwrap();
     assert_eq!(service.state().registrations.len(), 1);
     let person = service.state().person(&student).unwrap();
     assert_eq!(person.phone.as_deref(), Some("98977777777"));
@@ -451,7 +566,7 @@ fn contacts_and_teacher_share_the_person_and_class_rename_preserves_links() {
         service.state().classes[0].teacher_id.as_deref(),
         Some(student.as_str())
     );
-    assert_eq!(service.state().enrollment_forms()[0].class, "Renomeada");
+    assert_eq!(service.state().enrollment_forms()[1].class, "Renomeada");
     assert!(service.delete_class(0).is_err());
 }
 
@@ -503,12 +618,53 @@ fn saving_a_class_can_assign_replace_or_clear_its_teacher() {
 }
 
 #[test]
+fn duplicate_enrollment_does_not_write_and_cancellation_allows_reenrollment() {
+    let (mut service, memory) = fixture();
+    let class = service.state().classes[0].id.clone();
+    let form = enrollment();
+    enroll(&mut service, form.clone()).unwrap();
+    let student_id = service.state().registrations[0].person_id.clone();
+    let registration_time = service.state().registrations[0].registered_at.clone();
+    let writes = memory.borrow().writes;
+    let error = service
+        .enroll_with_billing(form.clone(), &class, None, None, EnrollmentPayer::Student)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "O aluno já tem uma inscrição nesta turma"
+    );
+    assert_eq!(memory.borrow().writes, writes);
+    assert_eq!(service.state().enrollments.len(), 1);
+    assert_eq!(
+        service
+            .enrollment_registration(None, &form.cpf)
+            .unwrap()
+            .person_id,
+        student_id
+    );
+
+    service.add_charge(charge(&service)).unwrap();
+    service.remove_inscription(0).unwrap();
+    assert!(service.state().enrollments.is_empty());
+    assert!(service.state().charges[0].payment.is_none());
+    service.enroll(form, &class, Some(&student_id)).unwrap();
+    assert_eq!(service.state().registrations.len(), 1);
+    assert_eq!(
+        service.state().registrations[0].registered_at,
+        registration_time
+    );
+    assert_eq!(service.state().enrollments.len(), 1);
+    assert_eq!(service.state().charges.len(), 1);
+}
+
+#[test]
 fn new_enrollments_use_the_class_schedule_and_price() {
     use models::{ClassSchedule, SpecialKind};
 
     let (mut service, _) = fixture();
     enroll(&mut service, enrollment()).unwrap();
     let student = service.state().registrations[0].person_id.clone();
+    service.remove_inscription(0).unwrap();
     let mut class = service.state().classes[0].clone();
     let time = chrono::NaiveTime::from_hms_opt(17, 30, 0).unwrap();
     let details = EnrollmentDetails {
@@ -550,11 +706,11 @@ fn new_enrollments_use_the_class_schedule_and_price() {
             end_time,
         })
     };
+    let mut class = Class::new("Workshop".into(), 75., "adulto".into());
     class.schedule = special(SpecialKind::Workshop, date(8), date(2));
-    assert!(service.save_class(Some(0), class.clone()).is_err());
+    assert!(service.save_class(None, class.clone()).is_err());
     class.schedule = special(SpecialKind::Workshop, date(2), date(8));
-    class.amount = 75.;
-    service.save_class(Some(0), class.clone()).unwrap();
+    service.save_class(None, class.clone()).unwrap();
     let mut by_day = details.clone();
     by_day.private_days = Some(3);
     assert!(
@@ -569,8 +725,9 @@ fn new_enrollments_use_the_class_schedule_and_price() {
     assert_eq!(workshop.days, "02/01/2027 a 08/01/2027");
     assert_eq!(workshop.amount, 75.);
 
+    let mut class = Class::new("Particular".into(), 75., "adulto".into());
     class.schedule = special(SpecialKind::PrivateLesson, date(2), date(8));
-    service.save_class(Some(0), class.clone()).unwrap();
+    service.save_class(None, class.clone()).unwrap();
     for days in [None, Some(0), Some(8)] {
         let mut invalid = details.clone();
         invalid.private_days = days;

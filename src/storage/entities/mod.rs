@@ -1,5 +1,6 @@
 //! Mapeamento do esquema SQLite. O domínio não depende destas entidades.
 
+pub(super) mod academic_cycle_settings;
 pub(super) mod billing_account;
 pub(super) mod billing_account_member;
 pub(super) mod charge;

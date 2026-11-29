@@ -6,9 +6,9 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 
 - Navegação lateral escura com uma lista única e a seção ativa destacada.
 - Início em **Matrículas**, com indicadores e listagem.
-- Cabeçalho de Matrículas com ações de nova matrícula e exportação CSV.
+- Cabeçalho de Matrículas com ações de inscrição em turma e exportação CSV.
 - **Alunos** lista apenas quem tem inscrição em uma turma, com uma linha por
-  aluno. **Cadastrar novo aluno**, no rodapé à direita, abre a ficha de matrícula.
+  aluno. **Inscrever em turma**, no rodapé à direita, abre a ficha de inscrição.
 - Busca por nome, turma ou contato combinada com filtros de confirmação.
   Os indicadores e a exportação CSV continuam considerando todas as inscrições.
 - Áreas independentes: Matrículas, Alunos, Cobranças e pagamentos, Nova cobrança,
@@ -17,18 +17,21 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 - Barra de status com contadores.
 - Formulários mantêm o preenchimento ao alternar entre seções.
 - Pessoas lista e permite editar cadastros existentes. Para cadastrar, comece em
-  **Nova matrícula** ou **Professores**. Professores também permite vincular uma
+  **Inscrever em turma** ou **Professores**. Professores também permite vincular uma
   pessoa existente sem criar matrícula.
 - Situações de inscrição e cobrança têm rótulos coloridos, sem depender apenas da cor.
 - Tipografia de sistema, espaçamento compacto e roxo como cor de destaque.
 
 Veja as [referências e o roteiro de revisão da interface](docs/enterprise-ui.md).
+As decisões acordadas estão no [arquivo mestre de regras de negócio](docs/regras-de-negocio.md).
+Para comparar com a operação atual, consulte a
+[revisão dos fluxos da secretaria](docs/revisao-regras-de-negocio.md).
 
 ### Atalhos (Windows)
 
 | Atalho | Ação |
 |---|---|
-| Ctrl+N | Nova matrícula |
+| Ctrl+N | Inscrever em turma |
 | Ctrl+1 | Matrículas |
 | Ctrl+2 | Cobranças e pagamentos |
 
@@ -62,6 +65,9 @@ estar matriculada. Antes de vinculá-la, cadastre-a na seção **Professores**.
 
 O tipo padrão é **Recorrente**, com seleção de dias da semana, horário fixo
 de início e término e valor mensal.
+Em **Turmas e planos → Ciclo letivo**, a secretaria pode mudar o dia que
+inicia o mês letivo das turmas recorrentes (padrão: dia 10). A alteração
+é salva na base local e não muda cobranças existentes.
 **Workshop** e **Aula particular** têm horário diário fixo de início e término
 e datas inicial e final inclusivas. Workshops têm valor por evento. Mutirões
 já cadastrados passam a aparecer como workshops. Para
@@ -72,8 +78,10 @@ Turmas antigas que ainda não têm horário fixo continuam funcionando com o
 formulário anterior até você preencher a grade em **Turmas e planos**.
 
 A matrícula é o cadastro único da pessoa como aluna. A taxa é registrada nesse
-cadastro, sem gerar uma cobrança no financeiro. As inscrições vinculam o aluno
-às turmas; excluir uma inscrição não exclui a matrícula nem as cobranças.
+cadastro, sem gerar uma cobrança no financeiro. A primeira inscrição cria a
+matrícula; as próximas reutilizam o cadastro. Não é possível inscrever o mesmo
+aluno duas vezes na mesma turma. Cancelar a inscrição regular não exclui a
+matrícula nem as cobranças, mesmo se houver valores em aberto.
 Para inscrever alguém que já está na base, selecione a pessoa existente no
 formulário, mesmo quando ela não tem CPF cadastrado.
 
@@ -81,10 +89,13 @@ O financeiro permite cadastrar cobranças com descrição/competência, vencimen
 valor e desconto, e registrar baixa integral com data e forma de pagamento.
 Valores financeiros são armazenados em centavos inteiros. Situações pendente,
 vencida e paga são calculadas a partir do vencimento e do pagamento.
-Na **Nova matrícula**, escolha um responsável financeiro com CPF, e-mail e
+Em **Inscrever em turma**, escolha um responsável financeiro com CPF, e-mail e
 telefone: o próprio aluno (usando os dados da ficha ou do cadastro selecionado),
-outra pessoa existente, ou um novo responsável em um formulário separado. A
-matrícula mantém a conta atual se ela já tem o responsável escolhido, reutiliza
+outra pessoa existente, ou um novo responsável em um formulário separado.
+Se quem paga também é o responsável pelo aluno, selecione ou cadastre a pessoa
+em **Responsável pelo aluno** e escolha **O mesmo responsável pelo aluno** no
+financeiro, sem preencher outro cadastro.
+A matrícula mantém a conta atual se ela já tem o responsável escolhido, reutiliza
 uma conta única desse responsável ou cria uma se ele ainda não tem nenhuma. Se
 houver mais de uma, primeiro vincule o aluno à conta desejada em **Contas de
 cobrança**. O vínculo e a matrícula são gravados juntos.

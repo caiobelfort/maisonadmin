@@ -5,7 +5,11 @@ pub(super) struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialSchema), Box::new(ClassSchedule)]
+        vec![
+            Box::new(InitialSchema),
+            Box::new(ClassSchedule),
+            Box::new(AcademicCycleSettings),
+        ]
     }
 }
 
@@ -178,6 +182,50 @@ impl MigrationTrait for ClassSchedule {
                     .table(Alias::new("class"))
                     .add_column(text("schedule"))
                     .take(),
+            )
+            .await
+    }
+
+    async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration("This migration cannot be reversed".into()))
+    }
+}
+
+struct AcademicCycleSettings;
+
+impl MigrationName for AcademicCycleSettings {
+    fn name(&self) -> &str {
+        "m0003_academic_cycle"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AcademicCycleSettings {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let table_name = Alias::new("academic_cycle_settings");
+        manager
+            .create_table(
+                Table::create()
+                    .table(table_name.clone())
+                    .col(integer("id").not_null().primary_key())
+                    .col(integer("start_day").not_null())
+                    .check(col("id").eq(1))
+                    .check(col("start_day").between(1, 28))
+                    .take(),
+            )
+            .await?;
+        manager
+            .exec_stmt(
+                Query::insert()
+                    .into_table(table_name)
+                    .columns([Alias::new("id"), Alias::new("start_day")])
+                    .values_panic([
+                        1.into(),
+                        crate::business::models::AcademicCycle::default()
+                            .start_day()
+                            .into(),
+                    ])
+                    .to_owned(),
             )
             .await
     }

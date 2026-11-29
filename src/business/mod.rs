@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use finance::Charge;
 use models::{
-    BillingAccount, BillingAccountMember, Class, ClassEnrollment, EnrollmentDetails,
+    AcademicCycle, BillingAccount, BillingAccountMember, Class, ClassEnrollment, EnrollmentDetails,
     EnrollmentForm, Person, Store, StudentRegistration, Teacher, new_id, normalize_cpf,
 };
 
@@ -23,10 +23,15 @@ pub struct FinancialSummary {
     pub overdue: i64,
 }
 
-pub enum EnrollmentPayer {
-    Student,
+pub enum EnrollmentPerson {
     Existing(String),
     New(Person),
+}
+
+pub enum EnrollmentPayer {
+    Student,
+    Guardian,
+    Other(EnrollmentPerson),
 }
 
 /// Único ponto de mutação dos dados. Publica o estado somente após salvar.
@@ -45,6 +50,30 @@ impl Service {
     pub fn state(&self) -> &Store {
         &self.state
     }
+
+    pub fn set_academic_cycle(&mut self, cycle: AcademicCycle) -> Result<()> {
+        if self.state.academic_cycle == cycle {
+            return Ok(());
+        }
+        self.change(|s| {
+            s.academic_cycle = cycle;
+            Ok(())
+        })
+    }
+
+    pub fn enrollment_registration(
+        &self,
+        person_id: Option<&str>,
+        cpf: &str,
+    ) -> Option<&StudentRegistration> {
+        let person_id =
+            person_id.or_else(|| self.state.person_by_cpf(cpf).map(|p| p.id.as_str()))?;
+        self.state
+            .registrations
+            .iter()
+            .find(|r| r.person_id == person_id)
+    }
+
     pub fn financial_summary(&self, today: NaiveDate) -> FinancialSummary {
         let mut summary = FinancialSummary::default();
         for charge in &self.state.charges {
@@ -260,7 +289,7 @@ impl Service {
         class_id: &str,
         person_id: Option<&str>,
     ) -> Result<()> {
-        self.enroll_inner(entry, class_id, person_id, None)
+        self.enroll_inner(entry, class_id, person_id, None, None)
     }
 
     pub fn enroll_with_billing(
@@ -268,9 +297,10 @@ impl Service {
         entry: EnrollmentForm,
         class_id: &str,
         person_id: Option<&str>,
+        guardian: Option<EnrollmentPerson>,
         payer: EnrollmentPayer,
     ) -> Result<()> {
-        self.enroll_inner(entry, class_id, person_id, Some(payer))
+        self.enroll_inner(entry, class_id, person_id, guardian, Some(payer))
     }
 
     fn enroll_inner(
@@ -278,6 +308,7 @@ impl Service {
         entry: EnrollmentForm,
         class_id: &str,
         person_id: Option<&str>,
+        guardian: Option<EnrollmentPerson>,
         payer: Option<EnrollmentPayer>,
     ) -> Result<()> {
         if person_id.is_none() {
@@ -331,37 +362,51 @@ impl Service {
                 };
                 person.set_contacts(&email, &phone)?;
             }
-            let m = Self::ensure_student(s, &person_id, payer.is_none())?;
-            if m.guardian_id.is_none() && !entry.guardian.trim().is_empty() {
-                let id = new_id();
-                m.guardian_id = Some(id.clone());
-                s.people.push(Person {
-                    id,
-                    name: entry.guardian,
-                    ..Default::default()
-                });
+            let guardian = guardian
+                .map(|person| Self::resolve_enrollment_person(s, person))
+                .transpose()?;
+            let registration = Self::ensure_student(s, &person_id, payer.is_none())?;
+            if let Some(id) = guardian {
+                ensure!(
+                    id != person_id,
+                    "O responsável pelo aluno deve ser outra pessoa"
+                );
+                registration.guardian_id = Some(id);
             }
+            let guardian_id = registration.guardian_id.clone();
             if let Some(payer) = payer {
-                Self::link_enrollment_payer(s, &person_id, payer)?;
+                let owner_id = match payer {
+                    EnrollmentPayer::Student => person_id.clone(),
+                    EnrollmentPayer::Guardian => guardian_id.ok_or_else(|| {
+                        anyhow::anyhow!("Selecione ou cadastre o responsável pelo aluno primeiro")
+                    })?,
+                    EnrollmentPayer::Other(person) => Self::resolve_enrollment_person(s, person)?,
+                };
+                Self::link_enrollment_payer(s, &person_id, &owner_id)?;
             }
             Self::add_inscription(s, &person_id, class_id, details)
         })
     }
 
-    fn link_enrollment_payer(s: &mut Store, student: &str, payer: EnrollmentPayer) -> Result<()> {
-        let owner_id = match payer {
-            EnrollmentPayer::Student => student.to_owned(),
-            EnrollmentPayer::Existing(id) => id,
-            EnrollmentPayer::New(mut person) => {
+    fn resolve_enrollment_person(s: &mut Store, person: EnrollmentPerson) -> Result<String> {
+        match person {
+            EnrollmentPerson::Existing(id) => {
+                ensure!(s.person(&id).is_some(), "Responsável indisponível");
+                Ok(id)
+            }
+            EnrollmentPerson::New(mut person) => {
                 Self::prepare_person(&mut person)?;
                 person.id = new_id();
                 let id = person.id.clone();
                 s.people.push(person);
-                id
+                Ok(id)
             }
-        };
+        }
+    }
+
+    fn link_enrollment_payer(s: &mut Store, student: &str, owner_id: &str) -> Result<()> {
         let owner = s
-            .person(&owner_id)
+            .person(owner_id)
             .ok_or_else(|| anyhow::anyhow!("Responsável indisponível"))?;
         ensure!(
             owner.cpf.is_some() && owner.can_manage_billing(),
@@ -387,7 +432,7 @@ impl Service {
             s.billing_accounts.push(BillingAccount {
                 id: id.clone(),
                 name: owner.name.clone(),
-                responsible_id: owner_id,
+                responsible_id: owner_id.into(),
             });
             id
         };
@@ -441,6 +486,12 @@ impl Service {
             .iter()
             .find(|c| c.id == class_id)
             .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
+        ensure!(
+            !s.enrollments
+                .iter()
+                .any(|e| e.student_id == student_id && e.class_id == class_id),
+            "O aluno já tem uma inscrição nesta turma"
+        );
         let private_limit = class
             .schedule
             .as_ref()
@@ -487,16 +538,16 @@ impl Service {
         Ok(())
     }
 
-    pub fn toggle_status(&mut self, index: usize) -> Result<()> {
+    pub fn set_enrollment_confirmed(&mut self, index: usize, confirmed: bool) -> Result<()> {
         self.change(|s| {
             let e = s
                 .enrollments
                 .get_mut(index)
                 .ok_or_else(|| anyhow::anyhow!("Inscrição indisponível"))?;
-            e.details.status = if e.details.status == models::STATUS_CONFIRMED {
-                models::STATUS_PENDING
-            } else {
+            e.details.status = if confirmed {
                 models::STATUS_CONFIRMED
+            } else {
+                models::STATUS_PENDING
             }
             .into();
             Ok(())
