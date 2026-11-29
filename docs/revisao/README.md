@@ -8,8 +8,8 @@ de implementação não substituem as decisões registradas no arquivo mestre.
 | Regra | Situação atual | Spec |
 | --- | --- | --- |
 | MAT-01 | Parcial: primeira inscrição nas modalidades atuais cria matrícula; não há fluxo experimental. | [Primeira inscrição](MAT-01.md) |
-| MAT-02 | Implementada: bloqueia novas duplicidades; não altera duplicidades legadas. | — |
-| MAT-03 | Implementada: valida a idade na data local da inscrição. Datas legadas podem ser corrigidas em Pessoas. | [Responsável de menor](MAT-03.md) |
+| MAT-02 | Implementada: bloqueia duas inscrições ativas do mesmo aluno na mesma turma. | — |
+| MAT-03 | Implementada: valida a idade na data local da inscrição. Datas de nascimento podem ser corrigidas em Pessoas. | [Responsável de menor](MAT-03.md) |
 | MAT-04 | Implementada: ficha indica criação/reuso e orienta quando não há turmas. | — |
 | REG-01 | Parcial: aprovação explícita sem verificação de quitação. | [Confirmação da inscrição](REG-01.md) |
 | REG-02 | Parcial: anota taxa no cadastro e registra a dispensa por primeiro ingresso em workshop; não gera nem concilia a cobrança da taxa. | [Taxa única de matrícula](REG-02.md) |
@@ -22,14 +22,14 @@ de implementação não substituem as decisões registradas no arquivo mestre.
 | AGE-01 | Parcial: valida conflito de sala entre grades completas de workshops e turmas recorrentes. Horários contíguos não conflitam; janelas de particulares não são reservas. | [Agenda única da sala](AGE-01.md) |
 | AGE-02 | Não implementada. | [Reserva provisória](AGE-02.md) |
 | AGE-03 | Não implementada. | [Confirmação de particular](AGE-03.md) |
-| FIN-01 | Implementada para novas contas e trocas de titularidade: o app impede novas duplicidades e preserva contas legadas sem mesclar o histórico. | [Conta única por responsável](FIN-01.md) |
-| FIN-02 | Implementada para novas responsabilidades e cobranças; bases legadas sem CPF continuam consultáveis. | — |
+| FIN-01 | Implementada para novas contas e trocas de titularidade: o app impede contas duplicadas por responsável. | [Conta única por responsável](FIN-01.md) |
+| FIN-02 | Implementada para novos vínculos e cobranças. A cobrança preserva o responsável da emissão. | — |
 | FIN-03 | Parcial: novos workshops geram cobrança vinculada e a interface não oferece lançamento avulso. Falta gerar cobranças para as demais modalidades. | [Geração pela inscrição](FIN-03.md) |
-| FIN-04 | Implementada: Pix, crédito e débito em novas operações; baixas legadas em dinheiro preservadas. | [Formas de pagamento](FIN-04.md) |
-| FIN-05 | Implementada: revisão por cobrança, confirmação e arquivo de até 5 MiB salvo na base. Baixas legadas não exigem anexo retroativo. | [Baixa com comprovante](FIN-05.md) |
+| FIN-04 | Implementada: Pix, crédito e débito. | [Formas de pagamento](FIN-04.md) |
+| FIN-05 | Implementada: revisão por cobrança, confirmação e arquivo de até 5 MiB salvo na base. | [Baixa com comprovante](FIN-05.md) |
 | FIN-06 | Implementada para cobranças em aberto do mesmo pagador e valor líquido. A secretaria informa nome e motivo; não há autenticação individual. | [Correção de baixa](FIN-06.md) |
 | FIN-07 | Parcial: novas inscrições de workshop aceitam desconto em reais, registrado na inscrição e na cobrança do evento. Falta a regra para turmas regulares. | [Desconto manual](FIN-07.md) |
-| FIS-01 | Parcial: cobranças geradas de workshop têm inscrição de origem e período de serviço. Cobranças legadas não recebem competência inferida. | [Registros para o fiscal](FIS-01.md) |
+| FIS-01 | Parcial: cobranças geradas de workshop têm inscrição de origem e período de serviço. | [Registros para o fiscal](FIS-01.md) |
 | FIS-02 | Limite de escopo respeitado: sem cálculo tributário ou emissão automática de NFS-e. | — |
 
 **Ordem sugerida:** acertar cadastro e origem das cobranças (**MAT-03**,

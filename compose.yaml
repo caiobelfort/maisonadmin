@@ -1,0 +1,56 @@
+name: maison-admin
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: maison
+      POSTGRES_USER: maison
+      POSTGRES_PASSWORD: ${MAISON_POSTGRES_PASSWORD:?Execute make up para gerar .env.local}
+    ports:
+      - "127.0.0.1:${MAISON_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # TCP excludes the temporary socket-only server used during initialization.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "maison", "-d", "maison"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build: ./backend
+    environment:
+      MAISON_DATABASE_URL: postgresql+psycopg://maison:${MAISON_POSTGRES_PASSWORD}@db:5432/maison
+      MAISON_INTERNAL_HOST: backend
+      TZ: ${MAISON_TIME_ZONE:-America/Sao_Paulo}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+  frontend:
+    build: ./frontend
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      ORIGIN: http://127.0.0.1:${MAISON_WEB_PORT:-3000}
+      BODY_SIZE_LIMIT: 6291456
+      MAISON_API_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:${MAISON_WEB_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 2s
+      timeout: 4s
+      retries: 15
+
+volumes:
+  postgres_data:

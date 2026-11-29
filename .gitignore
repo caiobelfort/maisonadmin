@@ -1,2 +1,11 @@
 /target
 /dist
+/.env.local
+/backend/.venv/
+/backend/*.sqlite3*
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+/frontend/node_modules/
+/frontend/.svelte-kit/
+/frontend/build/

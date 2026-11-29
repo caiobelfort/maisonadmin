@@ -2,8 +2,8 @@
 
 Este é o **arquivo mestre** das regras acordadas para a Maison. Ele descreve
 como a operação deve funcionar, não o que o aplicativo já implementa. Para
-comparar com o comportamento atual e consultar os diagramas, veja a
-[revisão dos fluxos da secretaria](revisao-regras-de-negocio.md).
+comparar com o comportamento atual, veja o [guia da aplicação](versao-web.md)
+e as [especificações em revisão](revisao/README.md).
 
 Registre novas decisões aqui e atualize os fluxos afetados. Os pontos em
 aberto no fim do documento não são regras aprovadas.
