@@ -4,14 +4,25 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 
 ## Interface desktop
 
-- Janela com navegação lateral persistente e seção ativa destacada.
+- Navegação lateral escura com uma lista única e a seção ativa destacada.
 - Início em **Matrículas**, com indicadores e listagem.
-- Cabeçalho de trabalho com ações de nova matrícula e exportação CSV.
-- Áreas independentes: Matrículas, Financeiro, Turmas e planos, Mensagens.
+- Cabeçalho de Matrículas com ações de nova matrícula e exportação CSV.
+- **Alunos** lista apenas quem tem inscrição em uma turma, com uma linha por
+  aluno. **Cadastrar novo aluno**, no rodapé à direita, abre a ficha de matrícula.
+- Busca por nome, turma ou contato combinada com filtros de confirmação.
+  Os indicadores e a exportação CSV continuam considerando todas as inscrições.
+- Áreas independentes: Matrículas, Alunos, Cobranças e pagamentos, Nova cobrança,
+  Contas de cobrança, Pessoas, Professores, Turmas e planos e Mensagens.
 - Área de conteúdo redimensionável com rolagem; tabelas têm rolagem horizontal.
 - Barra de status com contadores.
 - Formulários mantêm o preenchimento ao alternar entre seções.
+- Pessoas lista e permite editar cadastros existentes. Para cadastrar, comece em
+  **Nova matrícula** ou **Professores**. Professores também permite vincular uma
+  pessoa existente sem criar matrícula.
+- Situações de inscrição e cobrança têm rótulos coloridos, sem depender apenas da cor.
 - Tipografia de sistema, espaçamento compacto e roxo como cor de destaque.
+
+Veja as [referências e o roteiro de revisão da interface](docs/enterprise-ui.md).
 
 ### Atalhos (Windows)
 
@@ -19,7 +30,7 @@ Aplicação Rust + GPUI (`gpui-kit`) para o backoffice da secretaria.
 |---|---|
 | Ctrl+N | Nova matrícula |
 | Ctrl+1 | Matrículas |
-| Ctrl+2 | Financeiro |
+| Ctrl+2 | Cobranças e pagamentos |
 
 ## Configuração inicial
 
@@ -54,13 +65,16 @@ O financeiro permite cadastrar cobranças com descrição/competência, vencimen
 valor e desconto, e registrar baixa integral com data e forma de pagamento.
 Valores financeiros são armazenados em centavos inteiros. Situações pendente,
 vencida e paga são calculadas a partir do vencimento e do pagamento.
-Em **Financeiro → Cadastro e contatos**, cadastre ou atualize uma pessoa.
-Cada pessoa pode ter um e-mail e um telefone, ambos únicos na base. Um
-responsável por cobrança precisa ter os dois. Em **Contas de cobrança**,
-crie a conta, escolha seu responsável e vincule os participantes. A matrícula
-cria uma conta individual apenas se a pessoa já tem os dois contatos e ainda
-não tem conta. Alunos sem conta podem se matricular, mas precisam de vínculo
-antes da primeira cobrança.
+Na **Nova matrícula**, escolha um responsável financeiro com CPF, e-mail e
+telefone: o próprio aluno (usando os dados da ficha ou do cadastro selecionado),
+outra pessoa existente, ou um novo responsável em um formulário separado. A
+matrícula mantém a conta atual se ela já tem o responsável escolhido, reutiliza
+uma conta única desse responsável ou cria uma se ele ainda não tem nenhuma. Se
+houver mais de uma, primeiro vincule o aluno à conta desejada em **Contas de
+cobrança**. O vínculo e a matrícula são gravados juntos.
+Contas antigas sem CPF no cadastro do responsável continuam acessíveis para
+consulta e baixa de pagamentos. Para emitir novas cobranças, informe o CPF em
+**Pessoas** ou escolha um responsável que já tenha CPF cadastrado.
 O responsável pela conta pode ser diferente do responsável pelo aluno na
 matrícula. Cada cobrança guarda o aluno, a conta e o responsável na emissão;
 mover o aluno ou mudar o responsável só afeta novas cobranças.

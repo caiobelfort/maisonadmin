@@ -1,0 +1,45 @@
+# Interface administrativa orientada a operações
+
+## Referências
+
+Padrões do backoffice Dynamics 365, também utilizado por operações de varejo:
+
+- [Navegação e workspaces](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/user-interface/page-navigation):
+  navegação persistente e áreas organizadas por tarefa.
+- [Listas de workspace](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/user-interface/section-list-form-pattern):
+  lista com cabeçalho de filtros e ações próximas do contexto.
+- [Filtros](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/user-interface/filtering):
+  pesquisa rápida acima da grade.
+
+São referências de interação, não uma reprodução literal. A Maison mantém os
+conceitos de alunos, inscrições, turmas e contas de cobrança; não foram adicionados
+estoque, vendas, sincronização ou indicadores fictícios.
+
+## Regras da interface
+
+- Fundo neutro, superfícies brancas, navegação escura e destaque roxo da marca.
+- Matrículas abre na listagem. Busca ignora maiúsculas/minúsculas; cada palavra
+  deve aparecer em nome, turma ou telefone. Acentos e pontuação são literais.
+- Filtro de confirmação e busca se combinam. Indicadores e CSV são globais,
+  enquanto o contador da lista mostra os resultados visíveis.
+- Ações de uma linha filtrada mantêm o índice original do serviço.
+- A barra lateral lista todas as áreas sem categorias. Pessoas fica ao lado de
+  Turmas e planos e Mensagens. Ctrl+2 abre Cobranças e pagamentos.
+- Rótulos de situação continuam legíveis sem interpretação de cores.
+- Nenhuma mudança no modelo de dados, nas regras de cobrança ou na persistência.
+
+## Revisão manual no desktop
+
+Este roteiro ainda deve ser executado na janela nativa:
+
+1. Conferir legibilidade, foco por teclado e navegação em janela de 1024 × 768
+   e em uma janela maior; tabelas largas devem permitir rolagem horizontal.
+2. Buscar uma inscrição que não seja a primeira e alterar seu status; confirmar
+   que somente a inscrição escolhida mudou. Repetir exclusão em uma base de teste.
+3. Combinar busca e filtros, verificar lista vazia e conferir contador.
+4. Exportar com filtro ativo e verificar que o CSV contém todas as inscrições.
+5. Preencher parcialmente matrícula e cobrança, alternar páginas e voltar;
+   os valores devem permanecer.
+6. Criar contato, conta e cobrança em uma base de teste. Registrar pagamento em
+   Cobranças e pagamentos e verificar os indicadores e o rótulo de situação.
+7. Conferir Ctrl+N, Ctrl+1, Ctrl+2 e retorno de Nova matrícula à listagem.

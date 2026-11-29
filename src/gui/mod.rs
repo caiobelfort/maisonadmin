@@ -2,7 +2,9 @@
 
 pub mod setup;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _,
+};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
@@ -12,20 +14,22 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::business::{
-    Service,
+    EnrollmentPayer, Service,
     models::{self as data, Class, EnrollmentForm, Plan, Store, money},
 };
 
 type Items = SearchableVec<SharedString>;
 type Sel = Entity<SelectState<Items>>;
 
-// Paleta da versão web.
-const INK: u32 = 0x332b3d;
-const MUTED: u32 = 0x756c7d;
-const PLUM_DARK: u32 = 0x69547e;
-const CREAM: u32 = 0xf5f5f8;
-const LINE: u32 = 0xe8e0e8;
-const STAT_BG: u32 = 0xf7f2f7;
+// Superfícies neutras de backoffice; roxo reservado para ações e seleção.
+const INK: u32 = 0x202938;
+const MUTED: u32 = 0x596579;
+const PLUM_DARK: u32 = 0x624782;
+const CREAM: u32 = 0xf2f4f7;
+const LINE: u32 = 0xdce1e8;
+const STAT_BG: u32 = 0xf4f6f9;
+const NAV_BG: u32 = 0x202637;
+const NAV_TEXT: u32 = 0xd7deeb;
 const NOTE_BG: u32 = 0xfbf4e9;
 const NOTE_FG: u32 = 0x725b36;
 const OK_BG: u32 = 0xedf6f0;
@@ -38,6 +42,9 @@ const TUITION_REMINDER: &str =
 
 struct Form {
     person: Sel,
+    payer_mode: Sel,
+    payer_person: Sel,
+    payer_fields: PersonFields,
     name: Entity<InputState>,
     birth_date: Entity<InputState>,
     cpf: Entity<InputState>,
@@ -66,18 +73,57 @@ struct ClassForm {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Enrollments,
+    Students,
     NewEnrollment,
-    Finance,
+    Receivables,
+    NewCharge,
+    Accounts,
+    Contacts,
+    Teachers,
     Classes,
     Messages,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnrollmentFilter {
+    All,
+    Waiting,
+    Confirmed,
+}
+
+impl EnrollmentFilter {
+    fn matches(self, confirmed: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Waiting => !confirmed,
+            Self::Confirmed => confirmed,
+        }
+    }
+}
+
 impl Page {
+    const NAVIGATION: [Self; 9] = [
+        Self::Enrollments,
+        Self::Students,
+        Self::Receivables,
+        Self::NewCharge,
+        Self::Accounts,
+        Self::Contacts,
+        Self::Teachers,
+        Self::Classes,
+        Self::Messages,
+    ];
+
     fn title(self) -> &'static str {
         match self {
             Self::Enrollments => "Matrículas",
+            Self::Students => "Alunos",
             Self::NewEnrollment => "Nova matrícula",
-            Self::Finance => "Financeiro",
+            Self::Receivables => "Cobranças e pagamentos",
+            Self::NewCharge => "Nova cobrança",
+            Self::Accounts => "Contas de cobrança",
+            Self::Contacts => "Pessoas",
+            Self::Teachers => "Professores",
             Self::Classes => "Turmas e planos",
             Self::Messages => "Mensagens",
         }
@@ -86,8 +132,13 @@ impl Page {
     fn description(self) -> &'static str {
         match self {
             Self::Enrollments => "Consulte os cadastros e acompanhe a confirmação das vagas.",
+            Self::Students => "Consulte os alunos inscritos em pelo menos uma turma.",
             Self::NewEnrollment => "Cadastre os dados da aluna e as condições da matrícula.",
-            Self::Finance => "Gerencie contas de cobrança, mensalidades e pagamentos.",
+            Self::Receivables => "Acompanhe vencimentos e registre pagamentos.",
+            Self::NewCharge => "Cadastre mensalidades e outras cobranças.",
+            Self::Accounts => "Gerencie contas, responsáveis e participantes.",
+            Self::Contacts => "Consulte e atualize os contatos das pessoas cadastradas.",
+            Self::Teachers => "Cadastre professores novos ou vincule pessoas já cadastradas.",
             Self::Classes => "Organize as modalidades disponíveis para matrícula.",
             Self::Messages => "Prepare os lembretes enviados pela secretaria.",
         }
@@ -109,8 +160,15 @@ pub struct MaisonApp {
     service: Service,
     finance: FinanceForm,
     page: Page,
+    enrollment_return: Page,
+    enrollment_search: Entity<InputState>,
+    enrollment_filter: EnrollmentFilter,
+    contact_search: Entity<InputState>,
+    contact_editor_open: bool,
     form: Form,
     class_form: ClassForm,
+    teacher_person: Sel,
+    teacher_fields: PersonFields,
     class_reminder: Entity<TextareaState>,
     tuition_reminder: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
@@ -123,6 +181,27 @@ fn input(window: &mut Window, cx: &mut App, placeholder: &str) -> Entity<InputSt
 
 fn masked(window: &mut Window, cx: &mut App, mask: &'static str) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).mask_pattern(mask))
+}
+
+const PHONE_MASK: &str = "(99) 99999-9999";
+const PHONE_DEFAULT: &str = "(98) ";
+
+fn phone_input(window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .mask_pattern(PHONE_MASK)
+            .default_value(PHONE_DEFAULT)
+    })
+}
+
+fn phone_value(text: &str) -> String {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    // The prefilled DDD alone isn't a phone number.
+    if digits == "98" {
+        String::new()
+    } else {
+        digits
+    }
 }
 
 fn textarea(window: &mut Window, cx: &mut App, value: &str, rows: usize) -> Entity<TextareaState> {
@@ -157,6 +236,7 @@ struct FinanceForm {
     student: Sel,
     contact_person: Sel,
     contact_name: Entity<InputState>,
+    contact_cpf: Entity<InputState>,
     contact_email: Entity<InputState>,
     contact_phone: Entity<InputState>,
     account: Sel,
@@ -171,6 +251,59 @@ struct FinanceForm {
     method: Sel,
 }
 
+struct PersonFields {
+    name: Entity<InputState>,
+    cpf: Entity<InputState>,
+    email: Entity<InputState>,
+    phone: Entity<InputState>,
+}
+
+impl PersonFields {
+    fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            name: input(window, cx, ""),
+            cpf: masked(window, cx, "999.999.999-99"),
+            email: input(window, cx, ""),
+            phone: phone_input(window, cx),
+        }
+    }
+
+    fn person(&self, cx: &App) -> data::Person {
+        data::Person {
+            name: value(&self.name, cx),
+            cpf: Some(value(&self.cpf, cx)),
+            email: Some(value(&self.email, cx)),
+            phone: Some(phone_value(&value(&self.phone, cx))),
+            ..Default::default()
+        }
+    }
+
+    fn render(&self, required: bool) -> Div {
+        grid()
+            .child(field("Nome completo *", Input::new(&self.name)))
+            .child(field(
+                if required { "CPF *" } else { "CPF" },
+                Input::new(&self.cpf),
+            ))
+            .child(field(
+                if required { "E-mail *" } else { "E-mail" },
+                Input::new(&self.email),
+            ))
+            .child(field(
+                if required { "Telefone *" } else { "Telefone" },
+                Input::new(&self.phone),
+            ))
+    }
+
+    fn clear(&self, window: &mut Window, cx: &mut App) {
+        for field in [&self.name, &self.cpf, &self.email] {
+            field.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.phone
+            .update(cx, |s, cx| s.set_value(PHONE_DEFAULT, window, cx));
+    }
+}
+
 impl MaisonApp {
     pub fn new(service: Service, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = service.state();
@@ -179,12 +312,13 @@ impl MaisonApp {
             student: select(window, cx, student_labels(store)),
             contact_person: select(window, cx, person_labels(store)),
             contact_name: input(window, cx, ""),
+            contact_cpf: input(window, cx, "000.000.000-00"),
             contact_email: input(window, cx, ""),
-            contact_phone: input(window, cx, ""),
+            contact_phone: phone_input(window, cx),
             account: select(window, cx, account_labels(store)),
             account_name: input(window, cx, "Ex.: Família Silva"),
             account_owner: select(window, cx, people.clone()),
-            account_person: select(window, cx, people),
+            account_person: select(window, cx, people.clone()),
             description: input(window, cx, "Mensalidade — 01/2026"),
             due: masked(window, cx, "99/99/9999"),
             amount: input(window, cx, "200,00"),
@@ -203,10 +337,21 @@ impl MaisonApp {
 
         let form = Form {
             person: select(window, cx, person_labels(store)),
+            payer_mode: select(
+                window,
+                cx,
+                strs(&[
+                    "O próprio aluno",
+                    "Outra pessoa já cadastrada",
+                    "Cadastrar novo responsável",
+                ]),
+            ),
+            payer_person: select(window, cx, people),
+            payer_fields: PersonFields::new(window, cx),
             name: input(window, cx, ""),
             birth_date: masked(window, cx, "99/99/9999"),
             cpf: masked(window, cx, "999.999.999-99"),
-            whatsapp: input(window, cx, "(99) 99999-9999"),
+            whatsapp: phone_input(window, cx),
             email: input(window, cx, ""),
             guardian: input(window, cx, ""),
             schedule: input(window, cx, "Ex.: turma das 17h"),
@@ -227,7 +372,12 @@ impl MaisonApp {
             editing: None,
         };
 
+        let enrollment_search = input(window, cx, "Buscar por nome, turma ou contato");
+        let contact_search = input(window, cx, "Buscar por nome, e-mail ou telefone");
+        let teacher_person = select(window, cx, person_labels(store));
         let subs = vec![
+            cx.observe(&enrollment_search, |_, _, cx| cx.notify()),
+            cx.observe(&contact_search, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &form.person,
                 window,
@@ -249,7 +399,14 @@ impl MaisonApp {
         ]
         .into_iter()
         .chain(
-            [&finance.account, &finance.account_person, &finance.student].map(|picker| {
+            [
+                &finance.account,
+                &finance.account_person,
+                &finance.student,
+                &form.payer_mode,
+                &teacher_person,
+            ]
+            .map(|picker| {
                 cx.subscribe_in(picker, window, |_, _, _: &SelectEvent<Items>, _, cx| {
                     cx.notify()
                 })
@@ -262,8 +419,15 @@ impl MaisonApp {
             finance,
             service,
             page: Page::Enrollments,
+            enrollment_return: Page::Enrollments,
+            enrollment_search,
+            enrollment_filter: EnrollmentFilter::All,
+            contact_search,
+            contact_editor_open: false,
             form,
             class_form,
+            teacher_person,
+            teacher_fields: PersonFields::new(window, cx),
             class_reminder: textarea(window, cx, CLASS_REMINDER, 2),
             tuition_reminder: textarea(window, cx, TUITION_REMINDER, 2),
             _subscriptions: subs,
@@ -310,6 +474,8 @@ impl MaisonApp {
             ),
             (&self.finance.account, account_labels(self.service.state())),
             (&self.finance.account_owner, people.clone()),
+            (&self.form.payer_person, people.clone()),
+            (&self.teacher_person, person_labels(self.service.state())),
             (&self.finance.account_person, people),
         ] {
             let selection = selected(picker, cx).map(IndexPath::new);
@@ -375,7 +541,7 @@ impl MaisonApp {
 
         let name = value(&f.name, cx);
         let birth_date = value(&f.birth_date, cx);
-        let whatsapp = value(&f.whatsapp, cx);
+        let whatsapp = phone_value(&value(&f.whatsapp, cx));
         let (Some(class), Some(plan), Some(days), Some(payment_method)) =
             (class, plan, days, payment_method)
         else {
@@ -411,7 +577,24 @@ impl MaisonApp {
             item.email.clear();
             item.guardian.clear();
         }
-        let result = self.service.enroll(item, &class.id, person.as_deref());
+        let payer = match selected(&f.payer_mode, cx) {
+            Some(0) => Some(EnrollmentPayer::Student),
+            Some(1) => selected(&f.payer_person, cx)
+                .and_then(|i| self.service.state().people.get(i))
+                .map(|p| EnrollmentPayer::Existing(p.id.clone())),
+            Some(2) => Some(EnrollmentPayer::New(f.payer_fields.person(cx))),
+            _ => None,
+        };
+        let Some(payer) = payer else {
+            window.push_notification(
+                Notification::warning("Selecione o responsável financeiro."),
+                cx,
+            );
+            return;
+        };
+        let result = self
+            .service
+            .enroll_with_billing(item, &class.id, person.as_deref(), payer);
         if !self.completed(result, window, cx) {
             return;
         }
@@ -427,15 +610,24 @@ impl MaisonApp {
             &f.name,
             &f.birth_date,
             &f.cpf,
-            &f.whatsapp,
             &f.email,
             &f.guardian,
             &f.schedule,
         ] {
             i.update(cx, |s, cx| s.set_value("", window, cx));
         }
+        f.whatsapp
+            .update(cx, |s, cx| s.set_value(PHONE_DEFAULT, window, cx));
         f.notes.update(cx, |s, cx| s.set_value("", window, cx));
-        for s in [&f.person, &f.class, &f.days, &f.payment_method] {
+        f.payer_fields.clear(window, cx);
+        for s in [
+            &f.person,
+            &f.payer_mode,
+            &f.payer_person,
+            &f.class,
+            &f.days,
+            &f.payment_method,
+        ] {
             s.update(cx, |s, cx| s.set_selected_index(None, window, cx));
         }
         self.form.accepted_terms = false;
@@ -589,25 +781,39 @@ impl MaisonApp {
         for (field, value) in [
             (&self.finance.contact_name, person.map(|p| p.name.as_str())),
             (
-                &self.finance.contact_email,
-                person.and_then(|p| p.email.as_deref()),
+                &self.finance.contact_cpf,
+                person.and_then(|p| p.cpf.as_deref()),
             ),
             (
-                &self.finance.contact_phone,
-                person.and_then(|p| p.phone.as_deref()),
+                &self.finance.contact_email,
+                person.and_then(|p| p.email.as_deref()),
             ),
         ] {
             field.update(cx, |s, cx| {
                 s.set_value(value.unwrap_or_default(), window, cx)
             });
         }
+        let phone = person
+            .and_then(|p| p.phone.as_deref())
+            .unwrap_or(PHONE_DEFAULT);
+        self.finance.contact_phone.update(cx, |s, cx| {
+            // Preserve legacy numbers that do not fit the mobile mask.
+            let mask = if phone.len() > 11 { "" } else { PHONE_MASK };
+            s.set_mask_pattern(mask, window, cx);
+            s.set_value(phone, window, cx);
+        });
     }
 
     fn save_billing_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut person = self.contact_person(cx).cloned().unwrap_or_default();
+        let Some(mut person) = self.contact_person(cx).cloned() else {
+            window.push_notification(Notification::error("Pessoa indisponível."), cx);
+            return;
+        };
         person.name = value(&self.finance.contact_name, cx);
+        let cpf = value(&self.finance.contact_cpf, cx);
+        person.cpf = (!cpf.is_empty()).then_some(cpf);
         person.email = Some(value(&self.finance.contact_email, cx));
-        person.phone = Some(value(&self.finance.contact_phone, cx));
+        person.phone = Some(phone_value(&value(&self.finance.contact_phone, cx)));
         match self.service.save_person(person) {
             Ok(id) => {
                 self.completed(Ok(()), window, cx);
@@ -616,6 +822,7 @@ impl MaisonApp {
                     s.set_selected_index(index.map(|i| IndexPath::new(i + 1)), window, cx)
                 });
                 self.load_contact_fields(window, cx);
+                self.contact_editor_open = false;
                 window.push_notification(Notification::success("Pessoa salva."), cx);
             }
             Err(error) => {
@@ -625,31 +832,141 @@ impl MaisonApp {
     }
 
     fn render_billing_contacts(&self, cx: &Context<Self>) -> impl IntoElement {
+        if self.contact_editor_open {
+            return self.render_contact_editor(cx).into_any_element();
+        }
+        let people = &self.service.state().people;
+        let query = value(&self.contact_search, cx).to_lowercase();
+        let visible: Vec<_> = people
+            .iter()
+            .filter(|person| {
+                matches_search(
+                    &query,
+                    &[
+                        &person.name,
+                        person.email.as_deref().unwrap_or_default(),
+                        person.phone.as_deref().unwrap_or_default(),
+                    ],
+                )
+            })
+            .collect();
         panel()
-            .child(h3("Cadastro e contatos"))
+            .child(h3("Pessoas cadastradas"))
             .child(muted(
-                "O responsável por uma conta de cobrança precisa ter e-mail e telefone.",
+                "Consulte ou edite os dados existentes. Novos cadastros começam em Nova matrícula ou Professores.",
             ))
-            .child(field(
-                "Pessoa",
-                Select::new(&self.finance.contact_person).placeholder("Novo cadastro"),
+            .child(
+                div()
+                    .my_3()
+                    .w(px(360.))
+                    .child(Input::new(&self.contact_search)),
+            )
+            .child(small(format!(
+                "{} de {} pessoas",
+                visible.len(),
+                people.len()
+            )))
+            .child(
+                div().id("contacts-table").overflow_x_scroll().child(
+                    v_flex()
+                        .min_w(px(850.))
+                        .child(
+                            h_flex()
+                                .py_2()
+                                .gap_3()
+                                .bg(rgb(STAT_BG))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(div().w(px(240.)).flex_shrink_0().child("Nome"))
+                                .child(div().w(px(260.)).flex_shrink_0().child("E-mail"))
+                                .child(div().w(px(180.)).flex_shrink_0().child("Telefone"))
+                                .child(div().flex_1().child("Ações")),
+                        )
+                        .children(visible.iter().enumerate().map(|(index, person)| {
+                            let id = person.id.clone();
+                            h_flex()
+                                .py_2()
+                                .gap_3()
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .when(index % 2 == 1, |row| row.bg(rgb(0xfafbfd)))
+                                .child(div().w(px(240.)).flex_shrink_0().child(person.name.clone()))
+                                .child(
+                                    div()
+                                        .w(px(260.))
+                                        .flex_shrink_0()
+                                        .child(person.email.clone().unwrap_or_else(|| "—".into())),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(180.))
+                                        .flex_shrink_0()
+                                        .child(person.phone.clone().unwrap_or_else(|| "—".into())),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("edit-contact-{id}")))
+                                        .label("Editar")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_contact_editor(&id, window, cx);
+                                        })),
+                                )
+                        })),
+                ),
+            )
+            .when(visible.is_empty(), |this| {
+                this.child(div().py_6().child(muted(if people.is_empty() {
+                    "Nenhuma pessoa cadastrada. Comece em Nova matrícula ou Professores."
+                } else {
+                    "Nenhuma pessoa encontrada. Altere ou limpe a busca."
+                })))
+            })
+            .into_any_element()
+    }
+
+    fn open_contact_editor(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.service.state().people.iter().position(|p| p.id == id) else {
+            return;
+        };
+        self.finance.contact_person.update(cx, |s, cx| {
+            s.set_selected_index(Some(IndexPath::new(index + 1)), window, cx);
+        });
+        self.load_contact_fields(window, cx);
+        self.contact_editor_open = true;
+        cx.notify();
+    }
+
+    fn render_contact_editor(&self, cx: &Context<Self>) -> impl IntoElement {
+        panel()
+            .child(h3("Editar pessoa"))
+            .child(muted(
+                "O responsável por uma conta de cobrança precisa ter CPF, e-mail e telefone.",
             ))
             .child(
                 grid()
                     .child(field("Nome", Input::new(&self.finance.contact_name)))
+                    .child(field("CPF", Input::new(&self.finance.contact_cpf)))
                     .child(field("E-mail", Input::new(&self.finance.contact_email)))
                     .child(field("Telefone", Input::new(&self.finance.contact_phone))),
             )
             .child(
-                h_flex().child(
-                    Button::new("save-billing-contact")
-                        .label("Salvar pessoa")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
+                h_flex()
+                    .gap_2()
+                    .mt_3()
+                    .child(
+                        Button::new("save-billing-contact")
+                            .primary()
+                            .label("Salvar pessoa")
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_billing_contact(window, cx)
-                            }),
-                        ),
-                ),
+                            })),
+                    )
+                    .child(
+                        Button::new("cancel-contact")
+                            .label("Cancelar e voltar")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.contact_editor_open = false;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -744,13 +1061,19 @@ impl MaisonApp {
             ))
             .child(field("Conta para gerenciar", Select::new(&self.finance.account).placeholder("Selecione")))
             .when_some(account, |this, account| {
-                let owner = state.person(&account.responsible_id).map(|p| p.name.as_str()).unwrap_or("Indisponível");
+                let owner = state.person(&account.responsible_id);
+                let owner_name = owner.map(|p| p.name.as_str()).unwrap_or("Indisponível");
                 let members: Vec<_> = state.billing_account_members.iter()
                     .filter(|m| m.account_id == account.id)
                     .filter_map(|m| state.person(&m.person_id))
                     .map(|p| p.name.as_str())
                     .collect();
-                this.child(small(format!("Responsável: {owner}")))
+                this.child(small(format!("Responsável: {owner_name}")))
+                    .when_some(owner, |this, person| this.child(small(if person.cpf.is_some() {
+                        "CPF cadastrado"
+                    } else {
+                        "CPF obrigatório para novas cobranças. Edite o responsável em Pessoas."
+                    }.into())))
                     .child(small(if members.is_empty() {
                         "Nenhum participante".into()
                     } else {
@@ -831,7 +1154,7 @@ impl MaisonApp {
         }
     }
 
-    fn render_finance(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_receivables(&self, cx: &Context<Self>) -> impl IntoElement {
         use crate::business::finance::brl;
         let today = chrono::Local::now().date_naive();
         let summary = self.service.financial_summary(today);
@@ -879,17 +1202,14 @@ impl MaisonApp {
                         .child(brl(c.net()))
                         .child(small(format!("Desconto: {}", brl(c.discount)))),
                 )
-                .child(
-                    div()
-                        .w(px(80.))
-                        .flex_shrink_0()
-                        .text_color(rgb(match c.status(today) {
-                            "Paga" => OK_FG,
-                            "Vencida" => 0xa34d5b,
-                            _ => MUTED,
-                        }))
-                        .child(c.status(today)),
-                )
+                .child(div().w(px(80.)).flex_shrink_0().child(status_badge(
+                    c.status(today),
+                    match c.status(today) {
+                        "Paga" => (OK_BG, OK_FG),
+                        "Vencida" => (0xfcebed, 0x9c3044),
+                        _ => (NOTE_BG, NOTE_FG),
+                    },
+                )))
                 .child(
                     v_flex()
                         .flex_1()
@@ -921,46 +1241,47 @@ impl MaisonApp {
                     .child(metric(brl(summary.pending), "A vencer"))
                     .child(metric(brl(summary.overdue), "Vencido")),
             )
-            .child(self.render_billing_contacts(cx))
-            .child(self.render_billing_accounts(cx))
-            .child(
-                panel()
-                    .child(h3("Nova cobrança / mensalidade"))
-                    .child(field(
-                        "Aluno",
-                        Select::new(&self.finance.student).placeholder("Selecione"),
-                    ))
-                    .when_some(student_account, |this, account| {
-                        this.child(small(match account {
-                            Some(account) => format!("Conta da cobrança: {}", account.name),
-                            None => "Vincule o aluno a uma conta antes de cobrar.".into(),
-                        }))
-                    })
-                    .child(field(
-                        "Descrição / competência",
-                        Input::new(&self.finance.description),
-                    ))
-                    .child(
-                        grid()
-                            .child(field(
-                                "Vencimento (dd/mm/aaaa)",
-                                Input::new(&self.finance.due),
-                            ))
-                            .child(field("Valor (R$)", Input::new(&self.finance.amount)))
-                            .child(field("Desconto (R$)", Input::new(&self.finance.discount))),
-                    )
-                    .child(
-                        h_flex().mt_3().child(
-                            Button::new("add-charge")
-                                .primary()
-                                .label("Cadastrar cobrança")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.add_charge(window, cx)),
-                                ),
+            .when(self.page == Page::NewCharge, |this| {
+                this.child(
+                    panel()
+                        .child(h3("Nova cobrança / mensalidade"))
+                        .child(field(
+                            "Aluno",
+                            Select::new(&self.finance.student).placeholder("Selecione"),
+                        ))
+                        .when_some(student_account, |this, account| {
+                            this.child(small(match account {
+                                Some(account) => format!("Conta da cobrança: {}", account.name),
+                                None => "Vincule o aluno a uma conta antes de cobrar.".into(),
+                            }))
+                        })
+                        .child(field(
+                            "Descrição / competência",
+                            Input::new(&self.finance.description),
+                        ))
+                        .child(
+                            grid()
+                                .child(field(
+                                    "Vencimento (dd/mm/aaaa)",
+                                    Input::new(&self.finance.due),
+                                ))
+                                .child(field("Valor (R$)", Input::new(&self.finance.amount)))
+                                .child(field("Desconto (R$)", Input::new(&self.finance.discount))),
+                        )
+                        .child(
+                            h_flex().mt_3().child(
+                                Button::new("add-charge")
+                                    .primary()
+                                    .label("Cadastrar cobrança")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_charge(window, cx)
+                                    })),
+                            ),
                         ),
-                    ),
-            )
-            .child(
+                )
+            })
+            .when(self.page == Page::Receivables, |this| {
+                this.child(
                 panel()
                     .child(h3("Dados para baixa manual"))
                     .child(muted(
@@ -992,6 +1313,7 @@ impl MaisonApp {
                                     h_flex()
                                         .gap_3()
                                         .py_2()
+                                        .bg(rgb(STAT_BG))
                                         .border_b_1()
                                         .border_color(rgb(LINE))
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -1008,6 +1330,7 @@ impl MaisonApp {
                         this.child(div().py_4().child(muted("Nenhuma cobrança cadastrada.")))
                     }),
             )
+            })
     }
 
     fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1039,6 +1362,13 @@ impl MaisonApp {
                 .child(field("Telefone", Input::new(&f.whatsapp)))
                 .child(field("E-mail", Input::new(&f.email)))
                 .child(field("Responsável (se menor)", Input::new(&f.guardian)))))
+            .child(div().mt_4().child(h3("Responsável financeiro")))
+            .child(muted("O responsável precisa ter CPF, e-mail e telefone. Se for o próprio aluno, serão usados os dados da ficha ou do cadastro selecionado."))
+            .child(field("Quem responde pela cobrança? *", Select::new(&f.payer_mode).placeholder("Selecione")))
+            .when(selected(&f.payer_mode, cx) == Some(1), |this| this.child(
+                field("Pessoa responsável *", Select::new(&f.payer_person).placeholder("Selecione uma pessoa"))
+            ))
+            .when(selected(&f.payer_mode, cx) == Some(2), |this| this.child(f.payer_fields.render(true)))
             .child(field("Modalidade / turma *", Select::new(&f.class).placeholder("Selecione")))
             .child(grid()
                 .child(field("Plano / frequência *", Select::new(&f.plan).placeholder(plan_placeholder)))
@@ -1076,9 +1406,51 @@ impl MaisonApp {
             })
     }
 
+    fn render_students(&self) -> impl IntoElement {
+        let rows = students_with_classes(self.service.state());
+        panel()
+            .child(h3("Alunos por turma"))
+            .child(small(format!("{} alunos", rows.len())))
+            .child(
+                div().id("students-table").overflow_x_scroll().child(
+                    v_flex()
+                        .min_w(px(690.))
+                        .child(
+                            student_row("Nome", "Turmas", "Telefone")
+                                .bg(rgb(STAT_BG))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .children(rows.iter().enumerate().map(|(index, (person, classes))| {
+                            student_row(
+                                &person.name,
+                                classes.join(", "),
+                                person.phone.as_deref().unwrap_or("—"),
+                            )
+                            .when(index % 2 == 1, |row| row.bg(rgb(0xfafbfd)))
+                        })),
+                ),
+            )
+            .when(rows.is_empty(), |this| {
+                this.child(div().py_6().child(muted(
+                    "Nenhum aluno inscrito em uma turma. Use Cadastrar novo aluno para começar.",
+                )))
+            })
+    }
+
     fn render_admin(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.service.state().enrollment_forms();
         let confirmed = entries.iter().filter(|m| m.is_confirmed()).count();
+        let query = value(&self.enrollment_search, cx).to_lowercase();
+        // Keep original indices: actions address the service's unfiltered list.
+        let visible: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                self.enrollment_filter.matches(entry.is_confirmed())
+                    && matches_search(&query, &[&entry.name, &entry.class, &entry.whatsapp])
+            })
+            .collect();
+        let visible_count = visible.len();
 
         let header = table_row(true).children(
             [
@@ -1099,8 +1471,9 @@ impl MaisonApp {
                     .child(*h)
             }),
         );
-        let rows = entries.iter().enumerate().map(|(ix, m)| {
+        let rows = visible.into_iter().map(|(ix, m)| {
             table_row(false)
+                .when(ix % 2 == 1, |row| row.bg(rgb(0xfafbfd)))
                 .child(
                     cell(0)
                         .child(m.name.clone())
@@ -1114,7 +1487,14 @@ impl MaisonApp {
                 .child(cell(2).child(m.whatsapp.clone()))
                 .child(cell(3).child(money(m.amount)))
                 .child(cell(4).child(m.payment_method.clone()))
-                .child(cell(5).child(m.status.clone()))
+                .child(cell(5).child(status_badge(
+                    &m.status,
+                    if m.is_confirmed() {
+                        (OK_BG, OK_FG)
+                    } else {
+                        (NOTE_BG, NOTE_FG)
+                    },
+                )))
                 .child(
                     cell(6).child(
                         h_flex()
@@ -1153,11 +1533,49 @@ impl MaisonApp {
                 panel()
                     .child(h3("Inscrições em turmas"))
                     .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .mb_3()
+                            .child(div().w(px(320.)).child(Input::new(&self.enrollment_search)))
+                            .children(
+                                [
+                                    (EnrollmentFilter::All, "Todas"),
+                                    (EnrollmentFilter::Waiting, "Aguardando"),
+                                    (EnrollmentFilter::Confirmed, "Confirmadas"),
+                                ]
+                                .into_iter()
+                                .map(|(filter, label)| {
+                                    Button::new(SharedString::from(format!(
+                                        "filter-{}",
+                                        filter as usize
+                                    )))
+                                    .label(label)
+                                    .when(self.enrollment_filter == filter, |button| {
+                                        button.primary()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.enrollment_filter = filter;
+                                        cx.notify();
+                                    }))
+                                }),
+                            ),
+                    )
+                    .child(small(format!(
+                        "{visible_count} de {} inscrições · exportação CSV inclui todas",
+                        entries.len()
+                    )))
+                    .child(
                         div()
                             .id("enrollments-table")
                             .overflow_x_scroll()
                             .child(v_flex().min_w(px(1120.)).child(header).children(rows)),
                     )
+                    .when(!entries.is_empty() && visible_count == 0, |this| {
+                        this.child(div().py_6().child(muted(
+                            "Nenhuma inscrição encontrada. Altere a busca ou selecione Todas.",
+                        )))
+                    })
                     .when(entries.is_empty(), |this| {
                         this.child(
                             v_flex()
@@ -1170,8 +1588,7 @@ impl MaisonApp {
                                         .primary()
                                         .label("Cadastrar primeira inscrição")
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.page = Page::NewEnrollment;
-                                            cx.notify();
+                                            this.open_enrollment(cx);
                                         })),
                                 ),
                         )
@@ -1212,6 +1629,75 @@ impl MaisonApp {
                             this.copy(&e, window, cx)
                         }),
                     )),
+            )
+    }
+
+    fn save_teacher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = selected(&self.teacher_person, cx)
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| self.service.state().people.get(i))
+            .map(|p| p.id.clone());
+        let result = self
+            .service
+            .register_teacher(existing.as_deref(), self.teacher_fields.person(cx));
+        if self.completed(result, window, cx) {
+            self.teacher_fields.clear(window, cx);
+            self.teacher_person
+                .update(cx, |s, cx| s.set_selected_index(None, window, cx));
+            window.push_notification(Notification::success("Professor cadastrado."), cx);
+        }
+    }
+
+    fn render_teachers(&self, cx: &Context<Self>) -> impl IntoElement {
+        let store = self.service.state();
+        v_flex()
+            .gap_3()
+            .child(
+                panel()
+                    .child(h3("Cadastrar professor"))
+                    .child(field(
+                        "Pessoa",
+                        Select::new(&self.teacher_person).placeholder("Novo cadastro"),
+                    ))
+                    .when(
+                        selected(&self.teacher_person, cx).unwrap_or(0) == 0,
+                        |this| this.child(self.teacher_fields.render(false)),
+                    )
+                    .child(
+                        h_flex().mt_3().child(
+                            Button::new("save-teacher")
+                                .primary()
+                                .label("Cadastrar professor")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.save_teacher(window, cx)
+                                    }),
+                                ),
+                        ),
+                    ),
+            )
+            .child(
+                panel()
+                    .child(h3("Professores cadastrados"))
+                    .when(store.teachers.is_empty(), |this| {
+                        this.child(muted("Nenhum professor cadastrado."))
+                    })
+                    .children(
+                        store
+                            .teachers
+                            .iter()
+                            .filter_map(|teacher| store.person(&teacher.person_id))
+                            .map(|person| {
+                                v_flex()
+                                    .py_2()
+                                    .border_b_1()
+                                    .border_color(rgb(LINE))
+                                    .child(person.name.clone())
+                                    .when_some(person.email.clone(), |this, email| {
+                                        this.child(small(email))
+                                    })
+                            }),
+                    ),
             )
     }
 
@@ -1290,17 +1776,22 @@ impl Render for MaisonApp {
         let content = match self.page {
             Page::NewEnrollment => self.render_form(cx).into_any_element(),
             Page::Enrollments => self.render_admin(cx).into_any_element(),
+            Page::Students => self.render_students().into_any_element(),
             Page::Classes => self.render_classes(cx).into_any_element(),
-            Page::Finance => self.render_finance(cx).into_any_element(),
+            Page::Receivables | Page::NewCharge => self.render_receivables(cx).into_any_element(),
+            Page::Accounts => self.render_billing_accounts(cx).into_any_element(),
+            Page::Contacts => self.render_billing_contacts(cx).into_any_element(),
+            Page::Teachers => self.render_teachers(cx).into_any_element(),
             Page::Messages => self.render_messages(cx).into_any_element(),
         };
         let sidebar = v_flex()
-            .w(px(216.))
+            .w(px(224.))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(0xffffff))
+            .bg(rgb(NAV_BG))
+            .text_color(rgb(NAV_TEXT))
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(NAV_BG))
             .child(
                 v_flex()
                     .p_4()
@@ -1311,27 +1802,19 @@ impl Render for MaisonApp {
                         div()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(PLUM_DARK))
+                            .text_color(rgb(0xffffff))
                             .child("Maison Lumière"),
                     )
-                    .child(small("ADMINISTRAÇÃO".into())),
+                    .child(div().text_xs().child("GESTÃO ADMINISTRATIVA")),
             )
             .child(
                 v_flex()
+                    .id("sidebar-navigation")
                     .p_3()
-                    .gap_2()
                     .flex_1()
-                    .child(sidebar_label("SECRETARIA"))
-                    .children(
-                        [
-                            Page::Enrollments,
-                            Page::Finance,
-                            Page::Classes,
-                            Page::Messages,
-                        ]
-                        .into_iter()
-                        .map(|page| self.nav_button(page, cx)),
-                    ),
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(Page::NAVIGATION.map(|page| self.nav_button(page, cx))),
             )
             .child(
                 v_flex()
@@ -1339,11 +1822,17 @@ impl Render for MaisonApp {
                     .gap_1()
                     .border_t_1()
                     .border_color(rgb(LINE))
-                    .child(small("Dados neste computador".into()))
-                    .child(small(format!("Versão {}", env!("CARGO_PKG_VERSION")))),
+                    .child(div().text_xs().child("BASE LOCAL"))
+                    .child(div().text_xs().child("Dados neste computador"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(format!("Versão {}", env!("CARGO_PKG_VERSION"))),
+                    ),
             );
         let toolbar = h_flex()
             .justify_between()
+            .flex_wrap()
             .gap_3()
             .px_5()
             .py_4()
@@ -1355,7 +1844,7 @@ impl Render for MaisonApp {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(20.))
+                            .text_size(px(24.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.page.title()),
                     )
@@ -1376,13 +1865,26 @@ impl Render for MaisonApp {
                             }),
                         ))
                     })
-                    .when(self.page != Page::NewEnrollment, |this| {
+                    .when(self.page == Page::Enrollments, |this| {
                         this.child(
                             Button::new("new-enrollment")
                                 .primary()
                                 .label("+ Nova matrícula")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = Page::NewEnrollment;
+                                    this.open_enrollment(cx);
+                                })),
+                        )
+                    })
+                    .when(self.page == Page::NewEnrollment, |this| {
+                        this.child(
+                            Button::new("back-enrollments")
+                                .label(if self.enrollment_return == Page::Students {
+                                    "Voltar para alunos"
+                                } else {
+                                    "Voltar para matrículas"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.page = this.enrollment_return;
                                     cx.notify();
                                 })),
                         )
@@ -1392,15 +1894,14 @@ impl Render for MaisonApp {
             .track_focus(&self.focus_handle)
             .key_context("Maison")
             .on_action(cx.listener(|this, _: &NewEnrollment, _, cx| {
-                this.page = Page::NewEnrollment;
-                cx.notify();
+                this.open_enrollment(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenEnrollments, _, cx| {
                 this.page = Page::Enrollments;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenFinance, _, cx| {
-                this.page = Page::Finance;
+                this.page = Page::Receivables;
                 cx.notify();
             }))
             .size_full()
@@ -1416,14 +1917,39 @@ impl Render for MaisonApp {
                     .w_full()
                     .child(sidebar)
                     .child(
-                        v_flex().flex_1().min_w_0().h_full().child(toolbar).child(
-                            div()
-                                .id(("workspace", self.page as usize))
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .child(v_flex().w_full().p_5().child(content)),
-                        ),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(toolbar)
+                            .child(
+                                div()
+                                    .id(("workspace", self.page as usize))
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .child(v_flex().w_full().p_5().child(content)),
+                            )
+                            .when(self.page == Page::Students, |this| {
+                                this.child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .justify_end()
+                                        .px_5()
+                                        .py_3()
+                                        .border_t_1()
+                                        .border_color(rgb(LINE))
+                                        .bg(rgb(0xffffff))
+                                        .child(
+                                            Button::new("new-student")
+                                                .primary()
+                                                .label("Cadastrar novo aluno")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_enrollment(cx)
+                                                })),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -1446,31 +1972,97 @@ impl Render for MaisonApp {
 }
 
 impl MaisonApp {
+    fn open_enrollment(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::NewEnrollment {
+            self.enrollment_return = if self.page == Page::Students {
+                Page::Students
+            } else {
+                Page::Enrollments
+            };
+            self.page = Page::NewEnrollment;
+            cx.notify();
+        }
+    }
+
     fn nav_button(&self, page: Page, cx: &Context<Self>) -> impl IntoElement {
-        Button::new(SharedString::from(format!("nav-{}", page as usize)))
-            .ghost()
-            .w_full()
-            .justify_start()
-            .label(page.title())
-            .when(self.page == page, |this| {
-                this.bg(rgb(0xeee9f3)).text_color(rgb(PLUM_DARK))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
-            }))
+        sidebar_row(
+            SharedString::from(format!("nav-{}", page as usize)),
+            page.title(),
+            self.page == page
+                || (self.page == Page::NewEnrollment && page == self.enrollment_return),
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.page = page;
+            cx.notify();
+        }))
     }
 }
 
 // ---------- blocos visuais ----------
 
-fn sidebar_label(text: &str) -> Div {
-    div()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
-        .mb_2()
-        .child(text.to_owned())
+fn students_with_classes(store: &Store) -> Vec<(&data::Person, Vec<&str>)> {
+    use std::collections::HashMap;
+
+    let classes: HashMap<_, _> = store
+        .classes
+        .iter()
+        .map(|class| (class.id.as_str(), class.name()))
+        .collect();
+    let mut by_student: HashMap<&str, Vec<&str>> = HashMap::new();
+    for enrollment in &store.enrollments {
+        if let Some(&class) = classes.get(enrollment.class_id.as_str()) {
+            by_student
+                .entry(&enrollment.student_id)
+                .or_default()
+                .push(class);
+        }
+    }
+    let mut rows: Vec<_> = store
+        .people
+        .iter()
+        .filter_map(|person| {
+            let mut classes = by_student.remove(person.id.as_str())?;
+            classes.sort_unstable();
+            classes.dedup();
+            Some((person, classes))
+        })
+        .collect();
+    rows.sort_by_cached_key(|(person, _)| person.name.to_lowercase());
+    rows
+}
+
+fn student_row(name: &str, classes: impl Into<SharedString>, phone: &str) -> Div {
+    h_flex()
+        .gap_3()
+        .px_2()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .child(div().w(px(230.)).flex_shrink_0().child(name.to_owned()))
+        .child(div().flex_1().min_w_0().child(classes.into()))
+        .child(div().w(px(150.)).flex_shrink_0().child(phone.to_owned()))
+}
+
+fn sidebar_row(id: SharedString, title: &'static str, selected: bool, cx: &App) -> Button {
+    // Configure the variant; Button already registers the GPUI hover style.
+    let style = ButtonCustomVariant::new(cx)
+        .foreground(rgb(if selected { 0xffffff } else { NAV_TEXT }).into())
+        .hover(rgb(0x30394d).into())
+        .active(rgb(0x394155).into());
+    Button::new(id)
+        .custom(style)
+        .rounded(ButtonRounded::None)
+        .cursor_pointer()
+        .w_full()
+        .accessibility_label(title)
+        .child(div().w_full().text_left().child(title))
+        .when(selected, |button| {
+            button
+                .bg(rgb(0x30394d))
+                .border_l_2()
+                .border_color(rgb(0xb59bd9))
+        })
 }
 
 fn student_labels(store: &Store) -> Vec<SharedString> {
@@ -1588,6 +2180,7 @@ fn metric(value: String, label: &str) -> Div {
         .bg(rgb(0xffffff))
         .border_1()
         .border_color(rgb(LINE))
+        .child(small(label.to_string()))
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -1595,7 +2188,109 @@ fn metric(value: String, label: &str) -> Div {
                 .text_color(rgb(PLUM_DARK))
                 .child(value),
         )
-        .child(label.to_string())
+}
+
+fn matches_search(query: &str, fields: &[&str]) -> bool {
+    query.split_whitespace().all(|word| {
+        fields
+            .iter()
+            .any(|field| field.to_lowercase().contains(word))
+    })
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    #[test]
+    fn student_list_only_includes_people_with_class_enrollments_once() {
+        use super::{data, students_with_classes};
+
+        let ballet = data::Class::new("Ballet".into(), 100., "adulto".into());
+        let jazz = data::Class::new("Jazz".into(), 100., "adulto".into());
+        let store = data::Store {
+            people: [("student", "Ana"), ("withdrawn", "Bia"), ("other", "Caio")]
+                .map(|(id, name)| data::Person {
+                    id: id.into(),
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .into(),
+            registrations: ["student", "withdrawn"]
+                .map(|id| data::StudentRegistration {
+                    person_id: id.into(),
+                    guardian_id: None,
+                    registered_at: String::new(),
+                    fee_cents: None,
+                })
+                .into(),
+            enrollments: [&jazz, &ballet]
+                .map(|class| data::ClassEnrollment {
+                    id: class.id.clone(),
+                    student_id: "student".into(),
+                    class_id: class.id.clone(),
+                    details: Default::default(),
+                })
+                .into(),
+            classes: vec![ballet, jazz],
+            ..Default::default()
+        };
+        let rows = students_with_classes(&store);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0.name, "Ana");
+        assert_eq!(rows[0].1, ["Ballet", "Jazz"]);
+    }
+
+    use super::{EnrollmentFilter, PHONE_DEFAULT, PHONE_MASK, matches_search, phone_value};
+    use gpui_kit::component::input::MaskPattern;
+
+    #[test]
+    fn phone_input_formats_mobile_numbers_and_ignores_an_untouched_ddd() {
+        let mask = MaskPattern::new(PHONE_MASK);
+        assert_eq!(mask.mask("98912345678").as_str(), "(98) 91234-5678");
+        assert_eq!(mask.mask("11912345678").as_str(), "(11) 91234-5678");
+        assert_eq!(phone_value(PHONE_DEFAULT), "");
+        assert_eq!(phone_value("(98) 91234-5678"), "98912345678");
+    }
+
+    #[test]
+    fn search_matches_words_across_fields() {
+        let fields = ["Ana Silva", "Ballet Adulto", "(11) 99999-1234"];
+        assert!(matches_search("", &fields));
+        assert!(matches_search("  ana   ballet  ", &fields));
+        assert!(matches_search("silva 1234", &fields));
+        assert!(!matches_search("ana infantil", &fields));
+    }
+
+    #[test]
+    fn status_filters_partition_enrollments() {
+        for confirmed in [true, false] {
+            assert!(EnrollmentFilter::All.matches(confirmed));
+            assert_eq!(EnrollmentFilter::Confirmed.matches(confirmed), confirmed);
+            assert_eq!(EnrollmentFilter::Waiting.matches(confirmed), !confirmed);
+        }
+    }
+
+    #[test]
+    fn contact_search_supports_email_and_missing_contacts() {
+        assert!(matches_search(
+            "ana example",
+            &["Ana", "ANA@example.com", ""]
+        ));
+        assert!(matches_search("1234", &["Ana", "", "99999-1234"]));
+        assert!(matches_search("", &["Ana", "", ""]));
+        assert!(!matches_search("example", &["Ana", "", ""]));
+    }
+}
+
+fn status_badge(label: &str, (background, foreground): (u32, u32)) -> Div {
+    div()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(rgb(background))
+        .text_color(rgb(foreground))
+        .child(label.to_owned())
 }
 
 const COL_W: [f32; 7] = [170., 190., 130., 90., 110., 130., 0.];
@@ -1608,7 +2303,7 @@ fn table_row(header: bool) -> Div {
         .border_b_1()
         .border_color(rgb(LINE))
         .text_sm()
-        .when(header, |d| d.mt_1())
+        .when(header, |d| d.mt_1().bg(rgb(STAT_BG)))
 }
 
 fn cell(col: usize) -> Div {
@@ -1624,8 +2319,8 @@ fn cell(col: usize) -> Div {
 pub fn apply_brand_theme(cx: &mut App) {
     use gpui_kit::component::Theme;
     Theme::update(cx, |t| {
-        let plum: Hsla = rgb(0x806b98).into();
-        let plum_dark: Hsla = rgb(0x69547e).into();
+        let plum: Hsla = rgb(PLUM_DARK).into();
+        let plum_dark: Hsla = rgb(0x50366e).into();
         let white: Hsla = rgb(0xffffff).into();
         t.primary = plum;
         t.primary_hover = plum_dark;

@@ -46,6 +46,7 @@ fn enrollment() -> EnrollmentForm {
     EnrollmentForm {
         name: "Ana".into(),
         birth_date: "01/01/2000".into(),
+        cpf: "123.456.789-00".into(),
         whatsapp: "(98) 99999-9999".into(),
         email: "ana@example.test".into(),
         class: class.name().into(),
@@ -60,6 +61,105 @@ fn enrollment() -> EnrollmentForm {
 fn enroll(service: &mut Service, ficha: EnrollmentForm) -> Result<()> {
     let class = service.state().classes[0].id.clone();
     service.enroll(ficha, &class, None)
+}
+
+#[test]
+fn enrollment_uses_student_data_for_own_billing_account() {
+    let (mut service, memory) = fixture();
+    let class = service.state().classes[0].id.clone();
+    let mut incomplete = enrollment();
+    incomplete.cpf.clear();
+    assert!(
+        service
+            .enroll_with_billing(incomplete, &class, None, EnrollmentPayer::Student)
+            .is_err()
+    );
+    assert!(service.state().people.is_empty());
+    service
+        .enroll_with_billing(enrollment(), &class, None, EnrollmentPayer::Student)
+        .unwrap();
+    let store = service.state();
+    let student = &store.registrations[0].person_id;
+    assert_eq!(store.people.len(), 1);
+    assert_eq!(
+        &store.billing_account_for(student).unwrap().responsible_id,
+        student
+    );
+    assert_eq!(memory.borrow().writes, 1);
+}
+
+#[test]
+fn enrollment_saves_new_payer_atomically_and_reuses_existing_account() {
+    let (mut service, memory) = fixture();
+    let class = service.state().classes[0].id.clone();
+    let payer = Person {
+        name: "Responsável".into(),
+        cpf: Some("98765432100".into()),
+        email: Some("payer@example.test".into()),
+        phone: Some("98988888888".into()),
+        ..Default::default()
+    };
+    let mut first = enrollment();
+    first.cpf.clear();
+    first.email.clear();
+    first.whatsapp.clear();
+    memory.borrow_mut().fail_save = true;
+    assert!(
+        service
+            .enroll_with_billing(
+                first.clone(),
+                &class,
+                None,
+                EnrollmentPayer::New(payer.clone())
+            )
+            .is_err()
+    );
+    assert!(service.state().people.is_empty());
+    assert!(service.state().billing_accounts.is_empty());
+    memory.borrow_mut().fail_save = false;
+    service
+        .enroll_with_billing(first.clone(), &class, None, EnrollmentPayer::New(payer))
+        .unwrap();
+    let payer_id = service.state().billing_accounts[0].responsible_id.clone();
+    first.name = "Outro aluno".into();
+    service
+        .enroll_with_billing(first, &class, None, EnrollmentPayer::Existing(payer_id))
+        .unwrap();
+    assert_eq!(service.state().billing_accounts.len(), 1);
+    assert_eq!(service.state().billing_account_members.len(), 2);
+    assert_eq!(memory.borrow().writes, 2);
+}
+
+#[test]
+fn teacher_registration_can_create_or_reuse_a_person_without_enrolling_them() {
+    let (mut service, memory) = fixture();
+    service
+        .register_teacher(
+            None,
+            Person {
+                name: "Professora".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let another = service
+        .save_person(Person {
+            name: "Segunda professora".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    service
+        .register_teacher(Some(&another), Person::default())
+        .unwrap();
+    assert!(
+        service
+            .register_teacher(Some(&another), Person::default())
+            .is_err()
+    );
+    assert_eq!(service.state().people.len(), 2);
+    assert_eq!(memory.borrow().data.teachers.len(), 2);
+    assert!(service.state().registrations.is_empty());
+    assert!(service.state().billing_accounts.is_empty());
 }
 
 fn charge(service: &Service) -> Charge {
@@ -254,6 +354,7 @@ fn shared_account_tracks_members_and_preserves_issued_charges() {
     let guardian = service
         .save_person(Person {
             name: "Bia".into(),
+            cpf: Some("98765432100".into()),
             email: Some("bia@example.test".into()),
             phone: Some("98988888888".into()),
             ..Default::default()
@@ -368,6 +469,7 @@ fn billing_requires_both_contacts_but_members_can_have_neither() {
     let owner = service
         .save_person(Person {
             name: "Bia".into(),
+            cpf: Some("98765432100".into()),
             email: Some(" Bia@Example.test ".into()),
             phone: Some("(98) 98888-8888".into()),
             ..Default::default()
@@ -408,4 +510,82 @@ fn billing_requires_both_contacts_but_members_can_have_neither() {
         assert!(service.save_person(person).is_err());
     }
     assert!(service.state().person(&owner).unwrap().can_manage_billing());
+}
+
+#[test]
+fn billing_requires_cpf_for_new_responsibilities_and_legacy_charges() {
+    let (mut service, memory) = fixture();
+    let mut form = enrollment();
+    form.cpf.clear();
+    enroll(&mut service, form).unwrap();
+    let student = service.state().registrations[0].person_id.clone();
+    assert!(service.state().billing_account_for(&student).is_none());
+    assert!(
+        service
+            .create_billing_account("Individual", &student)
+            .is_err()
+    );
+
+    let owner = service
+        .save_person(Person {
+            name: "Responsável".into(),
+            cpf: Some("98765432100".into()),
+            email: Some("responsavel@example.test".into()),
+            phone: Some("98988888888".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let account = service.create_billing_account("Família", &owner).unwrap();
+    assert!(
+        service
+            .set_billing_account_responsible(&account, &student)
+            .is_err()
+    );
+    service.assign_billing_account(&student, &account).unwrap();
+    service.add_charge(charge(&service)).unwrap();
+    let issued = service.state().charges[0].id.clone();
+    let mut person = service.state().person(&owner).unwrap().clone();
+    person.cpf = None;
+    assert!(service.save_person(person).is_err());
+
+    // Simulate a database written before CPF was required.
+    memory
+        .borrow_mut()
+        .data
+        .people
+        .iter_mut()
+        .find(|p| p.id == owner)
+        .unwrap()
+        .cpf = None;
+    let mut service = Service::open(Box::new(MemoryAdapter(memory))).unwrap();
+    assert!(service.add_charge(charge(&service)).is_err());
+    service
+        .settle_charge(&issued, chrono::Local::now().date_naive(), "PIX")
+        .unwrap();
+
+    let mut person = service.state().person(&owner).unwrap().clone();
+    person.cpf = Some("123.456.789-00".into());
+    assert_eq!(service.save_person(person).unwrap(), owner);
+    assert_eq!(
+        service.state().person(&owner).unwrap().cpf.as_deref(),
+        Some("12345678900")
+    );
+    assert_eq!(
+        service
+            .state()
+            .billing_account(&account)
+            .unwrap()
+            .responsible_id,
+        owner
+    );
+    service.add_charge(charge(&service)).unwrap();
+    assert!(
+        service
+            .save_person(Person {
+                name: "Outra pessoa".into(),
+                cpf: Some("12345678900".into()),
+                ..Default::default()
+            })
+            .is_err()
+    );
 }

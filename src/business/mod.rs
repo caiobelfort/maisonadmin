@@ -23,6 +23,12 @@ pub struct FinancialSummary {
     pub overdue: i64,
 }
 
+pub enum EnrollmentPayer {
+    Student,
+    Existing(String),
+    New(Person),
+}
+
 /// Único ponto de mutação dos dados. Publica o estado somente após salvar.
 pub struct Service {
     repository: Box<dyn Repository>,
@@ -57,21 +63,39 @@ impl Service {
         let mut next = self.state.clone();
         operation(&mut next)?;
         next.validate()?;
+        // Allow legacy accounts to be opened and repaired without blocking
+        // unrelated writes, but never introduce a responsible person without CPF.
+        for account in &next.billing_accounts {
+            let id = &account.responsible_id;
+            if next.person(id).is_some_and(|p| p.cpf.is_none()) {
+                ensure!(
+                    self.state.billing_account(&account.id).is_some_and(|old| {
+                        old.responsible_id == *id
+                            && self.state.person(id).is_some_and(|p| p.cpf.is_none())
+                    }),
+                    "O responsável pela conta de cobrança precisa ter CPF. Atualize o cadastro em Pessoas."
+                );
+            }
+        }
         self.repository.save(&next)?;
         self.state = next;
         Ok(())
     }
 
-    pub fn save_person(&mut self, mut person: Person) -> Result<String> {
+    fn prepare_person(person: &mut Person) -> Result<()> {
         ensure!(!person.name.trim().is_empty(), "Informe o nome");
+        person.cpf = person.cpf.as_deref().and_then(normalize_cpf);
+        let email = person.email.take().unwrap_or_default();
+        let phone = person.phone.take().unwrap_or_default();
+        person.set_contacts(&email, &phone)
+    }
+
+    pub fn save_person(&mut self, mut person: Person) -> Result<String> {
+        Self::prepare_person(&mut person)?;
         let new = person.id.is_empty();
         if new {
             person.id = new_id();
         }
-        person.cpf = person.cpf.as_deref().and_then(normalize_cpf);
-        let email = person.email.take().unwrap_or_default();
-        let phone = person.phone.take().unwrap_or_default();
-        person.set_contacts(&email, &phone)?;
         let id = person.id.clone();
         self.change(move |s| {
             if new {
@@ -99,7 +123,7 @@ impl Service {
             return Ok(());
         }
         self.change(|s| {
-            Self::ensure_student(s, person_id)?;
+            Self::ensure_student(s, person_id, true)?;
             Ok(())
         })
     }
@@ -107,6 +131,7 @@ impl Service {
     fn ensure_student<'a>(
         s: &'a mut Store,
         person_id: &str,
+        automatic_account: bool,
     ) -> Result<&'a mut StudentRegistration> {
         if let Some(i) = s
             .registrations
@@ -118,7 +143,11 @@ impl Service {
         let person = s
             .person(person_id)
             .ok_or_else(|| anyhow::anyhow!("Pessoa indisponível"))?;
-        if person.can_manage_billing() && s.billing_account_for(person_id).is_none() {
+        if automatic_account
+            && person.can_manage_billing()
+            && person.cpf.is_some()
+            && s.billing_account_for(person_id).is_none()
+        {
             let account_id = new_id();
             s.billing_accounts.push(BillingAccount {
                 id: account_id.clone(),
@@ -205,12 +234,58 @@ impl Service {
         })
     }
 
-    /// A tela atual combina o cadastro inicial e a inscrição em uma única gravação.
+    pub fn register_teacher(
+        &mut self,
+        existing_id: Option<&str>,
+        mut person: Person,
+    ) -> Result<()> {
+        let id = if let Some(id) = existing_id {
+            ensure!(self.state.person(id).is_some(), "Pessoa indisponível");
+            id.to_owned()
+        } else {
+            Self::prepare_person(&mut person)?;
+            person.id = new_id();
+            person.id.clone()
+        };
+        self.change(move |s| {
+            if existing_id.is_none() {
+                s.people.push(person);
+            }
+            ensure!(
+                !s.teachers.iter().any(|t| t.person_id == id),
+                "Esta pessoa já está cadastrada como professora"
+            );
+            s.teachers.push(Teacher { person_id: id });
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
     pub fn enroll(
         &mut self,
         entry: EnrollmentForm,
         class_id: &str,
         person_id: Option<&str>,
+    ) -> Result<()> {
+        self.enroll_inner(entry, class_id, person_id, None)
+    }
+
+    pub fn enroll_with_billing(
+        &mut self,
+        entry: EnrollmentForm,
+        class_id: &str,
+        person_id: Option<&str>,
+        payer: EnrollmentPayer,
+    ) -> Result<()> {
+        self.enroll_inner(entry, class_id, person_id, Some(payer))
+    }
+
+    fn enroll_inner(
+        &mut self,
+        entry: EnrollmentForm,
+        class_id: &str,
+        person_id: Option<&str>,
+        payer: Option<EnrollmentPayer>,
     ) -> Result<()> {
         if person_id.is_none() {
             ensure!(!entry.name.trim().is_empty(), "Informe o nome");
@@ -262,7 +337,7 @@ impl Service {
                 };
                 person.set_contacts(&email, &phone)?;
             }
-            let m = Self::ensure_student(s, &person_id)?;
+            let m = Self::ensure_student(s, &person_id, payer.is_none())?;
             if m.guardian_id.is_none() && !entry.guardian.trim().is_empty() {
                 let id = new_id();
                 m.guardian_id = Some(id.clone());
@@ -272,8 +347,69 @@ impl Service {
                     ..Default::default()
                 });
             }
+            if let Some(payer) = payer {
+                Self::link_enrollment_payer(s, &person_id, payer)?;
+            }
             Self::add_inscription(s, &person_id, class_id, details)
         })
+    }
+
+    fn link_enrollment_payer(s: &mut Store, student: &str, payer: EnrollmentPayer) -> Result<()> {
+        let owner_id = match payer {
+            EnrollmentPayer::Student => student.to_owned(),
+            EnrollmentPayer::Existing(id) => id,
+            EnrollmentPayer::New(mut person) => {
+                Self::prepare_person(&mut person)?;
+                person.id = new_id();
+                let id = person.id.clone();
+                s.people.push(person);
+                id
+            }
+        };
+        let owner = s
+            .person(&owner_id)
+            .ok_or_else(|| anyhow::anyhow!("Responsável indisponível"))?;
+        ensure!(
+            owner.cpf.is_some() && owner.can_manage_billing(),
+            "O responsável financeiro precisa ter CPF, e-mail e telefone"
+        );
+        if s.billing_account_for(student)
+            .is_some_and(|a| a.responsible_id == owner_id)
+        {
+            return Ok(());
+        }
+        let mut accounts = s
+            .billing_accounts
+            .iter()
+            .filter(|a| a.responsible_id == owner_id);
+        let account_id = if let Some(account) = accounts.next() {
+            ensure!(
+                accounts.next().is_none(),
+                "O responsável tem mais de uma conta. Vincule o aluno à conta desejada em Contas de cobrança antes de matricular."
+            );
+            account.id.clone()
+        } else {
+            let id = new_id();
+            s.billing_accounts.push(BillingAccount {
+                id: id.clone(),
+                name: owner.name.clone(),
+                responsible_id: owner_id,
+            });
+            id
+        };
+        if let Some(member) = s
+            .billing_account_members
+            .iter_mut()
+            .find(|m| m.person_id == student)
+        {
+            member.account_id = account_id;
+        } else {
+            s.billing_account_members.push(BillingAccountMember {
+                person_id: student.into(),
+                account_id,
+            });
+        }
+        Ok(())
     }
 
     pub fn subscribe(
@@ -430,6 +566,11 @@ impl Service {
             let account = s
                 .billing_account_for(&charge.student_id)
                 .ok_or_else(|| anyhow::anyhow!("Vincule o aluno a uma conta antes de cobrar"))?;
+            ensure!(
+                s.person(&account.responsible_id)
+                    .is_some_and(|p| p.cpf.is_some()),
+                "Cadastre o CPF do responsável em Pessoas antes de emitir uma cobrança."
+            );
             charge.billing_account_id.clone_from(&account.id);
             charge.payer_id.clone_from(&account.responsible_id);
             s.charges.push(charge);

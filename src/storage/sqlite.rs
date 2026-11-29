@@ -439,6 +439,7 @@ mod tests {
         let payer_id = service
             .save_person(Person {
                 name: "Bia".into(),
+                cpf: Some("98765432100".into()),
                 email: Some("bia@example.test".into()),
                 phone: Some("98988888888".into()),
                 ..Default::default()
