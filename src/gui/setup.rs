@@ -1,8 +1,8 @@
 //! Assistente mostrado apenas quando a instalação ainda não foi configurada.
 
 use super::{
-    Class, INK, MaisonApp, data, field, grid, h2, h3, input, muted, panel, select, selected, strs,
-    value,
+    Class, INK, MaisonApp, ScheduleFields, data, field, grid, h2, h3, input, muted, panel, select,
+    selected, strs, value,
 };
 use crate::startup::Installation;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,6 +17,7 @@ struct InitialClassForm {
     name: Entity<InputState>,
     amount: Entity<InputState>,
     category: super::Sel,
+    schedule: ScheduleFields,
 }
 
 pub struct Setup {
@@ -86,6 +87,7 @@ impl Setup {
             name: input(window, cx, "Ex.: Ballet Adulto"),
             amount: input(window, cx, "150,00"),
             category,
+            schedule: ScheduleFields::new(window, cx),
         });
         self.next_class_id += 1;
         cx.notify();
@@ -101,7 +103,9 @@ impl Setup {
                     anyhow::anyhow!("Informe um valor válido para a turma {}", index + 1)
                 })?;
                 let category = data::CATEGORIES[selected(&form.category, cx).unwrap_or(1)];
-                classes.push(Class::new(name, amount, category.into()));
+                let mut class = Class::new(name, amount, category.into());
+                class.schedule = Some(form.schedule.read(None, cx)?);
+                classes.push(class);
             }
             self.installation
                 .configure(value(&self.directory, cx).into(), classes)
@@ -122,11 +126,15 @@ impl Render for Setup {
 
         let rows = self.classes.iter().map(|form| {
             let id = form.id;
-            grid()
+            v_flex()
                 .py_2()
-                .child(field("Nome", Input::new(&form.name)))
-                .child(field("Valor (R$)", Input::new(&form.amount)))
-                .child(field("Categoria", Select::new(&form.category)))
+                .child(
+                    grid()
+                        .child(field("Nome", Input::new(&form.name)))
+                        .child(field("Mensalidade (R$)", Input::new(&form.amount)))
+                        .child(field("Categoria", Select::new(&form.category))),
+                )
+                .child(form.schedule.render(false))
                 .child(
                     Button::new(("remove-initial-class", id))
                         .label("Remover")
@@ -149,7 +157,7 @@ impl Render for Setup {
                     .child(h_flex().child(Button::new("browse-database-directory").label("Escolher pasta")
                         .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))))))
                 .child(panel()
-                    .child(h3("2. Turmas iniciais (opcional)"))
+                    .child(h3("2. Turmas recorrentes iniciais (opcional)"))
                     .child(muted("Adicione apenas as turmas que deseja cadastrar agora. Deixe a lista vazia para cadastrar depois ou usar as turmas de um banco existente."))
                     .children(rows)
                     .child(h_flex().child(Button::new("add-initial-class").label("Adicionar turma")

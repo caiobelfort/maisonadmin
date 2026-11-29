@@ -65,6 +65,15 @@ impl Repository for SqliteRepository {
 }
 
 async fn open(dir: &Path) -> Result<DatabaseConnection> {
+    let db = connect(dir).await?;
+    // SQLite migrations and the migration-history entry commit together.
+    let tx = db.begin().await?;
+    super::migration::Migrator::up(&tx, None).await?;
+    tx.commit().await?;
+    Ok(db)
+}
+
+async fn connect(dir: &Path) -> Result<DatabaseConnection> {
     std::fs::create_dir_all(dir)?;
     let options = SqliteConnectOptions::new()
         .filename(dir.join(DATABASE_FILENAME))
@@ -76,12 +85,7 @@ async fn open(dir: &Path) -> Result<DatabaseConnection> {
         .max_connections(1)
         .connect_with(options)
         .await?;
-    let db = SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
-    // SQLite migrations and the migration-history entry commit together.
-    let tx = db.begin().await?;
-    super::migration::Migrator::up(&tx, None).await?;
-    tx.commit().await?;
-    Ok(db)
+    Ok(SqlxSqliteConnector::from_sqlx_sqlite_pool(pool))
 }
 
 async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
@@ -115,14 +119,21 @@ async fn read_store(db: &DatabaseTransaction) -> Result<Store> {
             .all(db)
             .await?
             .into_iter()
-            .map(|c| Class {
-                id: c.id,
-                teacher_id: c.teacher_id,
-                name: c.name,
-                amount: c.amount,
-                category: c.category,
+            .map(|c| {
+                Ok(Class {
+                    id: c.id,
+                    teacher_id: c.teacher_id,
+                    name: c.name,
+                    amount: c.amount,
+                    category: c.category,
+                    schedule: c
+                        .schedule
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()?,
+                })
             })
-            .collect(),
+            .collect::<Result<_>>()?,
         registrations: student_registration::Entity::find()
             .order_by_asc(Expr::col(Alias::new("rowid")))
             .all(db)
@@ -242,6 +253,7 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
                 amount: c.amount,
                 category: c.category.clone(),
                 position: position as i64,
+                schedule: c.schedule.as_ref().map(serde_json::to_string).transpose()?,
             }
             .into_active_model(),
         )
@@ -323,7 +335,7 @@ async fn write_store(db: &DatabaseTransaction, store: &Store) -> Result<()> {
 mod tests {
     use super::*;
     use crate::business::{Service, models};
-    use sea_orm::{ActiveModelTrait, ColumnTrait, QueryFilter, Set};
+    use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, QueryFilter, Set};
     use sea_orm_migration::prelude::{ColumnDef, SchemaManager, Table};
 
     struct Fixture(PathBuf);
@@ -353,7 +365,6 @@ mod tests {
         let dir = Fixture::new();
         let repo = dir.repository();
         let mut service = Service::open(Box::new(repo)).unwrap();
-        service.save_class(None, test_class()).unwrap();
         let id = service
             .save_person(Person {
                 name: "Ana".into(),
@@ -362,8 +373,12 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let class = service.state().classes[0].id.clone();
-        service.set_class_teacher(&class, Some(&id)).unwrap();
+        service
+            .register_teacher(Some(&id), Person::default())
+            .unwrap();
+        let mut class = test_class();
+        class.teacher_id = Some(id.clone());
+        service.save_class(None, class).unwrap();
         service.register_student(&id).unwrap();
         let store = dir.repository().load().unwrap();
         assert_eq!(store.classes[0].teacher_id.as_deref(), Some(id.as_str()));
@@ -422,6 +437,14 @@ mod tests {
                 .teacher_id
                 .as_deref(),
             Some(id.as_str())
+        );
+        let mut class = service.state().classes[0].clone();
+        class.teacher_id = None;
+        service.save_class(Some(0), class).unwrap();
+        assert!(
+            dir.repository().load().unwrap().classes[0]
+                .teacher_id
+                .is_none()
         );
     }
 
@@ -636,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_records_the_seaorm_migration() {
+    fn fresh_database_records_the_seaorm_migrations() {
         let dir = Fixture::new();
         let repo = dir.repository();
         repo.runtime.block_on(async {
@@ -644,11 +667,68 @@ mod tests {
             let applied = super::super::migration::Migrator::get_applied_migrations(&db)
                 .await
                 .unwrap();
-            assert_eq!(applied.len(), 1);
+            assert_eq!(applied.len(), 2);
             let schema = SchemaManager::new(&db);
             assert!(schema.has_table("billing_account").await.unwrap());
             assert!(!schema.has_table("pessoa").await.unwrap());
             db.close().await.unwrap();
         });
+    }
+
+    #[test]
+    fn schedule_migration_preserves_existing_classes_and_round_trips_private_lessons() {
+        use models::{ClassSchedule, EnrollmentDetails, SpecialKind};
+
+        let dir = Fixture::new();
+        let repo = dir.repository();
+        repo.runtime.block_on(async {
+            let db = connect(&dir.0).await.unwrap();
+            super::super::migration::Migrator::up(&db, Some(1)).await.unwrap();
+            db.execute_unprepared(
+                "INSERT INTO class (id, name, amount, category, position) VALUES ('legacy', 'Jazz', 200, 'adulto', 0)",
+            )
+            .await
+            .unwrap();
+            db.close().await.unwrap();
+        });
+
+        let mut service = Service::open(Box::new(repo)).unwrap();
+        let legacy = service.state().classes[0].clone();
+        assert_eq!(legacy.id, "legacy");
+        assert!(legacy.schedule.is_none());
+        let mut class = Class::new("Particular".into(), 95., "adulto".into());
+        class.schedule = Some(ClassSchedule::Special {
+            kind: SpecialKind::PrivateLesson,
+            start: chrono::NaiveDate::from_ymd_opt(2027, 1, 3).unwrap(),
+            end: chrono::NaiveDate::from_ymd_opt(2027, 1, 6).unwrap(),
+            time: chrono::NaiveTime::from_hms_opt(14, 0, 0).unwrap(),
+            end_time: chrono::NaiveTime::from_hms_opt(15, 0, 0),
+        });
+        service.save_class(None, class.clone()).unwrap();
+        let student = service
+            .save_person(Person {
+                name: "Ana".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        service.register_student(&student).unwrap();
+        service
+            .subscribe(
+                &student,
+                &class.id,
+                EnrollmentDetails {
+                    private_days: Some(2),
+                    accepted_terms: true,
+                    payment_method: "PIX".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let store = dir.repository().load().unwrap();
+        assert_eq!(store.classes, vec![legacy, class]);
+        assert_eq!(store.enrollments[0].details.private_days, Some(2));
+        assert_eq!(store.enrollments[0].details.amount, 190.);
+        assert_eq!(store.enrollments[0].details.schedule, "14:00–15:00");
     }
 }

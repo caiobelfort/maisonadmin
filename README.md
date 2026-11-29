@@ -36,8 +36,8 @@ Veja as [referências e o roteiro de revisão da interface](docs/enterprise-ui.m
 
 No primeiro acesso, escolha a pasta do banco local. O aplicativo sugere
 `%APPDATA%\MaisonLumiere` e usa o arquivo `dados.sqlite3` na pasta escolhida.
-Você pode cadastrar as primeiras turmas no assistente (nome, valor e
-categoria) ou deixar a lista vazia e cadastrá-las depois em **Turmas e planos**.
+Você pode cadastrar as primeiras turmas recorrentes no assistente (nome, valor,
+categoria, dias e horário) ou cadastrá-las depois em **Turmas e planos**.
 Para usar um banco compatível que já tem turmas, escolha a pasta dele e deixe
 a lista vazia; o assistente não substitui as turmas existentes.
 
@@ -54,6 +54,22 @@ A base de desenvolvimento anterior não é migrada. Se precisar recriá-la,
 feche o aplicativo, mova `dados.sqlite3` e, se existir, `settings.json` para
 outro local. Depois abra o app e conclua a configuração inicial.
 A tela de Matrículas permite exportar a listagem em CSV.
+
+Em **Turmas e planos**, escolha uma pessoa no campo **Professor (opcional)**
+ao cadastrar ou editar uma turma. Se precisar desvincular, selecione **Sem
+professor** e salve. Uma pessoa pode lecionar em várias turmas, sem precisar
+estar matriculada. Antes de vinculá-la, cadastre-a na seção **Professores**.
+
+O tipo padrão é **Recorrente**, com seleção de dias da semana, horário fixo
+de início e término e valor mensal.
+**Workshop** e **Aula particular** têm horário diário fixo de início e término
+e datas inicial e final inclusivas. Workshops têm valor por evento. Mutirões
+já cadastrados passam a aparecer como workshops. Para
+aulas particulares, informe o preço por dia na turma e a quantidade de dias
+na inscrição. O valor da inscrição é calculado automaticamente; a inscrição
+registra a quantidade, mas não reserva datas individuais nem gera cobrança.
+Turmas antigas que ainda não têm horário fixo continuam funcionando com o
+formulário anterior até você preencher a grade em **Turmas e planos**.
 
 A matrícula é o cadastro único da pessoa como aluna. A taxa é registrada nesse
 cadastro, sem gerar uma cobrança no financeiro. As inscrições vinculam o aluno

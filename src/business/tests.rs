@@ -439,13 +439,13 @@ fn contacts_and_teacher_share_the_person_and_class_rename_preserves_links() {
     assert_eq!(person.phone.as_deref(), Some("98977777777"));
     assert_eq!(person.email.as_deref(), Some("second@example.test"));
     let class = service.state().classes[0].id.clone();
-    service.set_class_teacher(&class, Some(&student)).unwrap();
     service
-        .save_class(
-            Some(0),
-            Class::new("Renomeada".into(), 220., "infantil".into()),
-        )
+        .register_teacher(Some(&student), Person::default())
         .unwrap();
+    service.set_class_teacher(&class, Some(&student)).unwrap();
+    let mut edited = service.state().classes[0].clone();
+    edited.name = "Renomeada".into();
+    service.save_class(Some(0), edited).unwrap();
     assert_eq!(service.state().classes[0].id, class);
     assert_eq!(
         service.state().classes[0].teacher_id.as_deref(),
@@ -453,6 +453,135 @@ fn contacts_and_teacher_share_the_person_and_class_rename_preserves_links() {
     );
     assert_eq!(service.state().enrollment_forms()[0].class, "Renomeada");
     assert!(service.delete_class(0).is_err());
+}
+
+#[test]
+fn saving_a_class_can_assign_replace_or_clear_its_teacher() {
+    let (mut service, memory) = fixture();
+    service
+        .register_teacher(
+            None,
+            Person {
+                name: "Ana".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let ana = service.state().teachers[0].person_id.clone();
+    let bia = service
+        .save_person(Person {
+            name: "Bia".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let mut class = test_class();
+    class.teacher_id = Some(ana.clone());
+    service.save_class(None, class.clone()).unwrap();
+    service.save_class(Some(0), class).unwrap();
+    assert_eq!(service.state().teachers.len(), 1);
+    assert!(service.state().registrations.is_empty());
+
+    let mut edited = service.state().classes[0].clone();
+    edited.teacher_id = Some(bia.clone());
+    assert!(service.save_class(Some(0), edited.clone()).is_err());
+
+    service
+        .register_teacher(Some(&bia), Person::default())
+        .unwrap();
+    memory.borrow_mut().fail_save = true;
+    assert!(service.save_class(Some(0), edited.clone()).is_err());
+    assert_eq!(service.state().classes[0].teacher_id.as_ref(), Some(&ana));
+
+    memory.borrow_mut().fail_save = false;
+    service.save_class(Some(0), edited.clone()).unwrap();
+    assert_eq!(service.state().classes[0].teacher_id.as_ref(), Some(&bia));
+    edited.teacher_id = None;
+    service.save_class(Some(0), edited).unwrap();
+    assert!(service.state().classes[0].teacher_id.is_none());
+    assert_eq!(service.state().classes[1].teacher_id.as_ref(), Some(&ana));
+}
+
+#[test]
+fn new_enrollments_use_the_class_schedule_and_price() {
+    use models::{ClassSchedule, SpecialKind};
+
+    let (mut service, _) = fixture();
+    enroll(&mut service, enrollment()).unwrap();
+    let student = service.state().registrations[0].person_id.clone();
+    let mut class = service.state().classes[0].clone();
+    let time = chrono::NaiveTime::from_hms_opt(17, 30, 0).unwrap();
+    let details = EnrollmentDetails {
+        payment_method: "PIX".into(),
+        accepted_terms: true,
+        ..Default::default()
+    };
+
+    let end_time = Some(chrono::NaiveTime::from_hms_opt(18, 30, 0).unwrap());
+    for (weekdays, end_time) in [(vec![], end_time), (vec![0], None), (vec![0], Some(time))] {
+        class.schedule = Some(ClassSchedule::Recurring {
+            weekdays,
+            time,
+            end_time,
+        });
+        assert!(service.save_class(Some(0), class.clone()).is_err());
+    }
+    class.schedule = Some(ClassSchedule::Recurring {
+        weekdays: vec![0, 4],
+        time,
+        end_time,
+    });
+    service.save_class(Some(0), class.clone()).unwrap();
+    service
+        .subscribe(&student, &class.id, details.clone())
+        .unwrap();
+    let recurring = &service.state().enrollments[0].details;
+    assert_eq!(recurring.days, "seg, sex");
+    assert_eq!(recurring.schedule, "17:30–18:30");
+    assert_eq!(recurring.amount, 220.);
+
+    let date = |day| NaiveDate::from_ymd_opt(2027, 1, day).unwrap();
+    let special = |kind, start, end| {
+        Some(ClassSchedule::Special {
+            kind,
+            start,
+            end,
+            time,
+            end_time,
+        })
+    };
+    class.schedule = special(SpecialKind::Workshop, date(8), date(2));
+    assert!(service.save_class(Some(0), class.clone()).is_err());
+    class.schedule = special(SpecialKind::Workshop, date(2), date(8));
+    class.amount = 75.;
+    service.save_class(Some(0), class.clone()).unwrap();
+    let mut by_day = details.clone();
+    by_day.private_days = Some(3);
+    assert!(
+        service
+            .subscribe(&student, &class.id, by_day.clone())
+            .is_err()
+    );
+    service
+        .subscribe(&student, &class.id, details.clone())
+        .unwrap();
+    let workshop = &service.state().enrollments[0].details;
+    assert_eq!(workshop.days, "02/01/2027 a 08/01/2027");
+    assert_eq!(workshop.amount, 75.);
+
+    class.schedule = special(SpecialKind::PrivateLesson, date(2), date(8));
+    service.save_class(Some(0), class.clone()).unwrap();
+    for days in [None, Some(0), Some(8)] {
+        let mut invalid = details.clone();
+        invalid.private_days = days;
+        assert!(service.subscribe(&student, &class.id, invalid).is_err());
+    }
+    service.subscribe(&student, &class.id, by_day).unwrap();
+    let private = &service.state().enrollments[0].details;
+    assert_eq!(private.amount, 225.);
+    assert_eq!(private.private_days, Some(3));
+    assert_eq!(service.state().enrollments[1].details.plan, "Workshop");
+    assert!(service.state().charges.is_empty());
 }
 
 #[test]

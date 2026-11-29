@@ -1,6 +1,7 @@
 //! Modelos e regras: sem GPUI, caminhos locais ou driver de banco.
 
 use anyhow::{Result, ensure};
+use chrono::{NaiveDate, NaiveTime};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +10,6 @@ pub const STATUS_PENDING: &str = "Aguardando pagamento/validação";
 pub const REGISTRATION_FEE_CENTS: i64 = 5000;
 pub const REGISTRATION_FEE: f64 = REGISTRATION_FEE_CENTS as f64 / 100.0;
 pub const TRIAL_CLASS_FEE: f64 = 30.0;
-pub const PRIVATE_LESSON_FEE: f64 = 95.0;
 
 pub const DAYS: &[&str] = &[
     "Segunda e quarta",
@@ -20,6 +20,132 @@ pub const DAYS: &[&str] = &[
 ];
 pub const PAYMENT_METHODS: &[&str] = &["PIX", "Dinheiro", "Cartão de débito", "Cartão de crédito"];
 pub const CATEGORIES: &[&str] = &["infantil", "adulto"];
+pub const WEEKDAYS: &[&str] = &["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SpecialKind {
+    // Existing mutirões use the same schedule and price rules as workshops.
+    #[serde(alias = "Mutirao")]
+    Workshop,
+    PrivateLesson,
+}
+
+impl SpecialKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Workshop => "Workshop",
+            Self::PrivateLesson => "Aula particular",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ClassSchedule {
+    Recurring {
+        weekdays: Vec<usize>,
+        time: NaiveTime,
+        #[serde(default)]
+        end_time: Option<NaiveTime>,
+    },
+    Special {
+        kind: SpecialKind,
+        start: NaiveDate,
+        end: NaiveDate,
+        time: NaiveTime,
+        #[serde(default)]
+        end_time: Option<NaiveTime>,
+    },
+}
+
+impl ClassSchedule {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Recurring { weekdays, .. } => ensure!(
+                !weekdays.is_empty()
+                    && weekdays.iter().all(|&d| d < WEEKDAYS.len())
+                    && weekdays.windows(2).all(|pair| pair[0] < pair[1]),
+                "Selecione os dias da semana da turma"
+            ),
+            Self::Special { start, end, .. } => ensure!(
+                start <= end,
+                "A data final deve ser igual ou posterior à inicial"
+            ),
+        }
+        ensure!(
+            self.end_time().is_none_or(|end| end > self.time()),
+            "O horário de término deve ser posterior ao de início"
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_end_time(&self) -> Result<()> {
+        ensure!(self.end_time().is_some(), "Informe o horário de término");
+        Ok(())
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Recurring { .. } => "Recorrente",
+            Self::Special { kind, .. } => kind.label(),
+        }
+    }
+
+    pub fn unit(&self) -> &'static str {
+        match self {
+            Self::Recurring { .. } => "mês",
+            Self::Special {
+                kind: SpecialKind::PrivateLesson,
+                ..
+            } => "dia",
+            Self::Special { .. } => "evento",
+        }
+    }
+
+    pub fn time(&self) -> NaiveTime {
+        match self {
+            Self::Recurring { time, .. } | Self::Special { time, .. } => *time,
+        }
+    }
+
+    pub fn end_time(&self) -> Option<NaiveTime> {
+        match self {
+            Self::Recurring { end_time, .. } | Self::Special { end_time, .. } => *end_time,
+        }
+    }
+
+    pub fn hours(&self) -> String {
+        let start = self.time().format("%H:%M");
+        match self.end_time() {
+            Some(end) => format!("{start}–{}", end.format("%H:%M")),
+            None => start.to_string(),
+        }
+    }
+
+    pub fn days(&self) -> String {
+        match self {
+            Self::Recurring { weekdays, .. } => weekdays
+                .iter()
+                .map(|&d| WEEKDAYS[d])
+                .collect::<Vec<_>>()
+                .join(", "),
+            Self::Special { start, end, .. } => {
+                format!("{} a {}", start.format("%d/%m/%Y"), end.format("%d/%m/%Y"))
+            }
+        }
+    }
+
+    pub fn private_days_limit(&self) -> Option<u32> {
+        match self {
+            Self::Special {
+                kind: SpecialKind::PrivateLesson,
+                start,
+                end,
+                ..
+            } => u32::try_from((*end - *start).num_days() + 1).ok(),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Class {
@@ -28,6 +154,9 @@ pub struct Class {
     pub amount: f64,
     pub category: String,
     pub teacher_id: Option<String>,
+    /// `None` identifica turmas antigas, ainda sem grade fixa cadastrada.
+    #[serde(default)]
+    pub schedule: Option<ClassSchedule>,
 }
 
 impl Class {
@@ -38,6 +167,7 @@ impl Class {
             amount,
             category,
             teacher_id: None,
+            schedule: None,
         }
     }
 
@@ -46,6 +176,13 @@ impl Class {
     }
     pub fn is_for_children(&self) -> bool {
         self.category == "infantil"
+    }
+
+    pub fn private_total(&self, days: u32) -> Option<f64> {
+        let limit = self.schedule.as_ref()?.private_days_limit()?;
+        (1..=limit)
+            .contains(&days)
+            .then(|| self.amount * f64::from(days))
     }
 }
 
@@ -133,6 +270,8 @@ pub struct EnrollmentDetails {
     pub plan: String,
     pub days: String,
     pub schedule: String,
+    #[serde(default)]
+    pub private_days: Option<u32>,
     pub payment_method: String,
     pub amount: f64,
     pub notes: String,
@@ -156,6 +295,7 @@ pub struct EnrollmentForm {
     pub plan: String,
     pub days: String,
     pub schedule: String,
+    pub private_days: Option<u32>,
     pub payment_method: String,
     pub amount: f64,
     pub notes: String,
@@ -188,7 +328,6 @@ pub struct Store {
 pub struct Plan {
     pub label: String,
     pub amount: f64,
-    pub private_lesson: bool,
 }
 
 pub fn class_plans(class: &Class) -> Vec<Plan> {
@@ -211,20 +350,12 @@ pub fn class_plans(class: &Class) -> Vec<Plan> {
             ("Sábado (1h30)", 190.),
         ]
     };
-    let mut plans: Vec<Plan> = base
-        .iter()
+    base.iter()
         .map(|(r, v)| Plan {
             label: format!("{r} — {}", money(*v)),
             amount: *v,
-            private_lesson: false,
         })
-        .collect();
-    plans.push(Plan {
-        label: format!("Aula particular (1h) — {}", money(PRIVATE_LESSON_FEE)),
-        amount: PRIVATE_LESSON_FEE,
-        private_lesson: true,
-    });
-    plans
+        .collect()
 }
 
 /// Formata em BRL: `R$ 1.234,50`.
@@ -310,6 +441,7 @@ impl Store {
                     plan: d.plan.clone(),
                     days: d.days.clone(),
                     schedule: d.schedule.clone(),
+                    private_days: d.private_days,
                     payment_method: d.payment_method.clone(),
                     amount: d.amount,
                     notes: d.notes.clone(),
@@ -357,6 +489,9 @@ impl Store {
         );
         let classes = ids(self.classes.iter().map(|t| t.id.as_str()), "Turma")?;
         for t in &self.classes {
+            if let Some(schedule) = &t.schedule {
+                schedule.validate()?;
+            }
             ensure!(
                 CATEGORIES.contains(&t.category.as_str()),
                 "Categoria inválida"
@@ -453,12 +588,14 @@ impl Store {
             "pagamento",
             "status",
             "criado",
+            "dias_contratados",
         ];
         let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         let mut out = String::from("\u{feff}");
         out.push_str(&cols.join(";"));
         for m in self.enrollment_forms() {
             let amount = m.amount.to_string();
+            let private_days = m.private_days.map(|n| n.to_string()).unwrap_or_default();
             let row = [
                 &m.name,
                 &m.birth_date,
@@ -473,6 +610,7 @@ impl Store {
                 &m.payment_method,
                 &m.status,
                 &m.created_at,
+                &private_days,
             ];
             out.push('\n');
             out.push_str(&row.iter().map(|s| q(s)).collect::<Vec<_>>().join(";"));
@@ -510,9 +648,21 @@ mod tests {
     }
 
     #[test]
-    fn plans_include_private_lessons() {
+    fn legacy_plans_no_longer_include_private_lessons() {
         let p = class_plans(&Class::new("Adulto".into(), 200., "adulto".into()));
-        assert_eq!(p.len(), 4);
-        assert!(p[3].private_lesson);
+        assert_eq!(p.len(), 3);
+    }
+
+    #[test]
+    fn old_mutirao_loads_as_a_workshop_without_inventing_an_end_time() {
+        let schedule: ClassSchedule = serde_json::from_str(
+            r#"{"Special":{"kind":"Mutirao","start":"2027-01-01","end":"2027-01-03","time":"14:00:00"}}"#,
+        )
+        .unwrap();
+        schedule.validate().unwrap();
+        assert_eq!(schedule.label(), "Workshop");
+        assert_eq!(schedule.days(), "01/01/2027 a 03/01/2027");
+        assert_eq!(schedule.hours(), "14:00");
+        assert!(schedule.require_end_time().is_err());
     }
 }

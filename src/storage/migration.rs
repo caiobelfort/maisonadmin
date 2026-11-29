@@ -5,7 +5,7 @@ pub(super) struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialSchema)]
+        vec![Box::new(InitialSchema), Box::new(ClassSchedule)]
     }
 }
 
@@ -151,6 +151,32 @@ impl MigrationTrait for InitialSchema {
                         "id",
                     ))
                     .foreign_key(&mut person_fk("charge", "issued_to_id"))
+                    .take(),
+            )
+            .await
+    }
+
+    async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration("This migration cannot be reversed".into()))
+    }
+}
+
+struct ClassSchedule;
+
+impl MigrationName for ClassSchedule {
+    fn name(&self) -> &str {
+        "m0002_class_schedule"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for ClassSchedule {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("class"))
+                    .add_column(text("schedule"))
                     .take(),
             )
             .await

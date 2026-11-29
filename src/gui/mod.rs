@@ -8,6 +8,7 @@ use gpui_kit::component::button::{
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -52,6 +53,7 @@ struct Form {
     email: Entity<InputState>,
     guardian: Entity<InputState>,
     schedule: Entity<InputState>,
+    private_days: Entity<InputState>,
     notes: Entity<TextareaState>,
     class: Sel,
     plan: Sel,
@@ -67,7 +69,167 @@ struct ClassForm {
     name: Entity<InputState>,
     amount: Entity<InputState>,
     category: Sel,
+    teacher: Entity<SelectState<SearchableVec<TeacherOption>>>,
+    kind: Sel,
+    schedule: ScheduleFields,
     editing: Option<usize>,
+}
+
+const SPECIAL_KINDS: [data::SpecialKind; 2] = [
+    data::SpecialKind::Workshop,
+    data::SpecialKind::PrivateLesson,
+];
+
+#[derive(Default)]
+struct WeekdayPicker([bool; 7]);
+
+impl Render for WeekdayPicker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let labels = [
+            "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo",
+        ];
+        h_flex()
+            .flex_wrap()
+            .gap_3()
+            .children(labels.into_iter().enumerate().map(|(day, label)| {
+                Checkbox::new(("schedule-weekday", day))
+                    .label(label)
+                    .checked(self.0[day])
+                    .on_click(cx.listener(move |this, selected: &bool, _, cx| {
+                        this.0[day] = *selected;
+                        cx.notify();
+                    }))
+            }))
+    }
+}
+
+struct ScheduleFields {
+    days: Entity<WeekdayPicker>,
+    time: Entity<InputState>,
+    end_time: Entity<InputState>,
+    start: Entity<InputState>,
+    end: Entity<InputState>,
+}
+
+impl ScheduleFields {
+    fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            days: cx.new(|_| WeekdayPicker::default()),
+            time: masked(window, cx, "99:99"),
+            end_time: masked(window, cx, "99:99"),
+            start: masked(window, cx, "99/99/9999"),
+            end: masked(window, cx, "99/99/9999"),
+        }
+    }
+
+    fn read(
+        &self,
+        kind: Option<data::SpecialKind>,
+        cx: &App,
+    ) -> anyhow::Result<data::ClassSchedule> {
+        let hour = |input, label| {
+            chrono::NaiveTime::parse_from_str(&value(input, cx), "%H:%M")
+                .map_err(|_| anyhow::anyhow!("Informe o horário de {label} (HH:MM)"))
+        };
+        let time = hour(&self.time, "início")?;
+        let end_time = Some(hour(&self.end_time, "término")?);
+        if let Some(kind) = kind {
+            let date = |field, label| {
+                chrono::NaiveDate::parse_from_str(&value(field, cx), "%d/%m/%Y")
+                    .map_err(|_| anyhow::anyhow!("Informe a data {label} (DD/MM/AAAA)"))
+            };
+            Ok(data::ClassSchedule::Special {
+                kind,
+                start: date(&self.start, "inicial")?,
+                end: date(&self.end, "final")?,
+                time,
+                end_time,
+            })
+        } else {
+            let weekdays = self
+                .days
+                .read(cx)
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(day, &selected)| selected.then_some(day))
+                .collect();
+            Ok(data::ClassSchedule::Recurring {
+                weekdays,
+                time,
+                end_time,
+            })
+        }
+    }
+
+    fn load(&self, schedule: Option<&data::ClassSchedule>, window: &mut Window, cx: &mut App) {
+        use data::ClassSchedule::{Recurring, Special};
+        self.days.update(cx, |picker, cx| {
+            picker.0 = std::array::from_fn(|day| {
+                matches!(schedule, Some(Recurring { weekdays, .. }) if weekdays.contains(&day))
+            });
+            cx.notify();
+        });
+        let (start, end) = match schedule {
+            Some(Special { start, end, .. }) => (
+                start.format("%d/%m/%Y").to_string(),
+                end.format("%d/%m/%Y").to_string(),
+            ),
+            _ => Default::default(),
+        };
+        let time = schedule
+            .map(|s| s.time().format("%H:%M").to_string())
+            .unwrap_or_default();
+        let end_time = schedule
+            .and_then(data::ClassSchedule::end_time)
+            .map(|time| time.format("%H:%M").to_string())
+            .unwrap_or_default();
+        for (input, text) in [
+            (&self.time, time),
+            (&self.end_time, end_time),
+            (&self.start, start),
+            (&self.end, end),
+        ] {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+    }
+
+    fn render(&self, special: bool) -> Div {
+        v_flex()
+            .when(!special, |this| {
+                this.child(field("Dias da semana *", self.days.clone()))
+            })
+            .child(
+                grid()
+                    .child(field("Início da aula (HH:MM) *", Input::new(&self.time)))
+                    .child(field(
+                        "Término da aula (HH:MM) *",
+                        Input::new(&self.end_time),
+                    ))
+                    .when(special, |this| {
+                        this.child(field("Data inicial *", Input::new(&self.start)))
+                            .child(field("Data final *", Input::new(&self.end)))
+                    }),
+            )
+    }
+}
+
+#[derive(Clone)]
+struct TeacherOption {
+    label: SharedString,
+    person_id: Option<String>,
+}
+
+impl SearchableListItem for TeacherOption {
+    type Value = Option<String>;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.person_id
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,7 +301,7 @@ impl Page {
             Self::Accounts => "Gerencie contas, responsáveis e participantes.",
             Self::Contacts => "Consulte e atualize os contatos das pessoas cadastradas.",
             Self::Teachers => "Cadastre professores novos ou vincule pessoas já cadastradas.",
-            Self::Classes => "Organize as modalidades disponíveis para matrícula.",
+            Self::Classes => "Organize as turmas e vincule seus professores.",
             Self::Messages => "Prepare os lembretes enviados pela secretaria.",
         }
     }
@@ -355,6 +517,7 @@ impl MaisonApp {
             email: input(window, cx, ""),
             guardian: input(window, cx, ""),
             schedule: input(window, cx, "Ex.: turma das 17h"),
+            private_days: input(window, cx, "Ex.: 3"),
             notes: textarea(window, cx, "", 3),
             class: select(window, cx, classes),
             plan: select(window, cx, vec![]),
@@ -369,6 +532,16 @@ impl MaisonApp {
             name: input(window, cx, "Ex.: Ballet Adulto"),
             amount: input(window, cx, "150"),
             category: select(window, cx, strs(&["Infantil", "Adulto"])),
+            teacher: cx.new(|cx| SelectState::new(teacher_options(store), None, window, cx)),
+            kind: select(
+                window,
+                cx,
+                std::iter::once("Recorrente")
+                    .chain(SPECIAL_KINDS.map(data::SpecialKind::label))
+                    .map(SharedString::from)
+                    .collect(),
+            ),
+            schedule: ScheduleFields::new(window, cx),
             editing: None,
         };
 
@@ -378,6 +551,7 @@ impl MaisonApp {
         let subs = vec![
             cx.observe(&enrollment_search, |_, _, cx| cx.notify()),
             cx.observe(&contact_search, |_, _, cx| cx.notify()),
+            cx.observe(&form.private_days, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &form.person,
                 window,
@@ -405,6 +579,7 @@ impl MaisonApp {
                 &finance.student,
                 &form.payer_mode,
                 &teacher_person,
+                &class_form.kind,
             ]
             .map(|picker| {
                 cx.subscribe_in(picker, window, |_, _, _: &SelectEvent<Items>, _, cx| {
@@ -484,13 +659,21 @@ impl MaisonApp {
                 s.set_selected_index(selection, window, cx);
             });
         }
+        let teachers = teacher_options(self.service.state());
+        self.class_form
+            .teacher
+            .update(cx, |s, cx| s.set_items(teachers, window, cx));
         cx.notify();
         true
     }
 
     fn refresh_plans(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form
+            .private_days
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.form.plans = selected(&self.form.class, cx)
             .and_then(|i| self.service.state().classes.get(i))
+            .filter(|class| class.schedule.is_none())
             .map(data::class_plans)
             .unwrap_or_default();
         let items: Vec<SharedString> = self
@@ -542,14 +725,29 @@ impl MaisonApp {
         let name = value(&f.name, cx);
         let birth_date = value(&f.birth_date, cx);
         let whatsapp = phone_value(&value(&f.whatsapp, cx));
-        let (Some(class), Some(plan), Some(days), Some(payment_method)) =
-            (class, plan, days, payment_method)
-        else {
+        let (Some(class), Some(payment_method)) = (class, payment_method) else {
             window.push_notification(
-                Notification::warning("Selecione turma, plano, dias e forma de pagamento."),
+                Notification::warning("Selecione a turma e a forma de pagamento."),
                 cx,
             );
             return;
+        };
+        let private_days = if class
+            .schedule
+            .as_ref()
+            .and_then(data::ClassSchedule::private_days_limit)
+            .is_some()
+        {
+            let Ok(days) = value(&f.private_days, cx).parse::<u32>() else {
+                window.push_notification(
+                    Notification::warning("Informe a quantidade de dias da aula particular."),
+                    cx,
+                );
+                return;
+            };
+            Some(days)
+        } else {
+            None
         };
 
         let mut item = EnrollmentForm {
@@ -561,11 +759,12 @@ impl MaisonApp {
             email: value(&f.email, cx),
             guardian: value(&f.guardian, cx),
             class: class.name().to_string(),
-            plan: plan.label.clone(),
-            days,
+            plan: plan.map(|p| p.label).unwrap_or_default(),
+            days: days.unwrap_or_default(),
             schedule: value(&f.schedule, cx),
+            private_days,
             payment_method,
-            amount: plan.amount,
+            amount: 0.,
             notes: f.notes.read(cx).value().trim().to_string(),
             status: String::new(),
             created_at: String::new(),
@@ -685,7 +884,18 @@ impl MaisonApp {
             return;
         };
         let category = data::CATEGORIES[selected(&cf.category, cx).unwrap_or(1)].to_string();
-        let class = Class::new(name, amount, category);
+        let mut class = Class::new(name, amount, category);
+        class.teacher_id = cf.teacher.read(cx).selected_value().cloned().flatten();
+        let kind = selected(&cf.kind, cx)
+            .and_then(|i| i.checked_sub(1))
+            .map(|i| SPECIAL_KINDS[i]);
+        match cf.schedule.read(kind, cx) {
+            Ok(schedule) => class.schedule = Some(schedule),
+            Err(error) => {
+                self.completed(Err(error), window, cx);
+                return;
+            }
+        }
         let result = self.service.save_class(cf.editing, class);
         if !self.completed(result, window, cx) {
             return;
@@ -709,6 +919,18 @@ impl MaisonApp {
         cf.category.update(cx, |s, cx| {
             s.set_selected_index(Some(IndexPath::new(cat)), window, cx)
         });
+        cf.teacher
+            .update(cx, |s, cx| s.set_selected_value(&t.teacher_id, window, cx));
+        let kind = match &t.schedule {
+            Some(data::ClassSchedule::Special { kind, .. }) => {
+                SPECIAL_KINDS.iter().position(|k| k == kind).unwrap() + 1
+            }
+            _ => 0,
+        };
+        cf.kind.update(cx, |s, cx| {
+            s.set_selected_index(Some(IndexPath::new(kind)), window, cx)
+        });
+        cf.schedule.load(t.schedule.as_ref(), window, cx);
         cx.notify();
     }
 
@@ -719,6 +941,11 @@ impl MaisonApp {
         cf.amount.update(cx, |s, cx| s.set_value("", window, cx));
         cf.category
             .update(cx, |s, cx| s.set_selected_index(None, window, cx));
+        cf.teacher
+            .update(cx, |s, cx| s.set_selected_value(&None, window, cx));
+        cf.kind
+            .update(cx, |s, cx| s.set_selected_index(None, window, cx));
+        cf.schedule.load(None, window, cx);
         cx.notify();
     }
 
@@ -726,8 +953,10 @@ impl MaisonApp {
         self.confirm("Excluir turma?", window, cx, move |this, window, cx| {
             let result = this.service.delete_class(ix);
             if this.completed(result, window, cx) {
-                if this.class_form.editing == Some(ix) {
-                    this.cancel_class_edit(window, cx);
+                match this.class_form.editing {
+                    Some(i) if i == ix => this.cancel_class_edit(window, cx),
+                    Some(i) if i > ix => this.class_form.editing = Some(i - 1),
+                    _ => {}
                 }
                 this.refresh_classes(window, cx);
             }
@@ -1335,20 +1564,26 @@ impl MaisonApp {
 
     fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let f = &self.form;
-        let amount = self
-            .current_plan(cx)
-            .map(|p| {
-                format!(
-                    "{} / {}",
-                    money(p.amount),
-                    if p.private_lesson { "aula" } else { "mês" }
-                )
-            })
-            .unwrap_or_default();
-        let plan_placeholder = if f.plans.is_empty() {
-            "Selecione a modalidade primeiro"
-        } else {
-            "Selecione"
+        let class = selected(&f.class, cx).and_then(|i| self.service.state().classes.get(i));
+        let scheduled = class.and_then(|c| c.schedule.as_ref().map(|s| (c, s)));
+        let private_limit = scheduled.and_then(|(_, s)| s.private_days_limit());
+        let amount = match scheduled {
+            Some((c, s)) if private_limit.is_some() => {
+                let rate = format!("{} / {}", money(c.amount), s.unit());
+                match value(&f.private_days, cx)
+                    .parse()
+                    .ok()
+                    .and_then(|days| c.private_total(days))
+                {
+                    Some(total) => format!("{rate} · Total: {}", money(total)),
+                    None => rate,
+                }
+            }
+            Some((c, s)) => format!("{} / {}", money(c.amount), s.unit()),
+            None => self
+                .current_plan(cx)
+                .map(|p| format!("{} / mês", money(p.amount)))
+                .unwrap_or_default(),
         };
 
         panel()
@@ -1371,15 +1606,21 @@ impl MaisonApp {
             .when(selected(&f.payer_mode, cx) == Some(2), |this| this.child(f.payer_fields.render(true)))
             .child(field("Modalidade / turma *", Select::new(&f.class).placeholder("Selecione")))
             .child(grid()
-                .child(field("Plano / frequência *", Select::new(&f.plan).placeholder(plan_placeholder)))
-                .child(field("Dia(s) escolhido(s) *", Select::new(&f.days).placeholder("Selecione")))
-                .child(field("Horário / observação", Input::new(&f.schedule)))
+                .when(class.is_some() && scheduled.is_none(), |this| this
+                    .child(field("Plano / frequência *", Select::new(&f.plan).placeholder("Selecione")))
+                    .child(field("Dia(s) escolhido(s) *", Select::new(&f.days).placeholder("Selecione")))
+                    .child(field("Horário / observação", Input::new(&f.schedule))))
+                .when_some(scheduled, |this, (_, schedule)| this
+                    .child(field(schedule.label(), readonly(format!("{} · {}", schedule.days(), schedule.hours())))))
+                .when_some(private_limit, |this, limit| this
+                    .child(field(&format!("Dias contratados (1 a {limit}) *"), Input::new(&f.private_days))))
                 .child(field("Forma de pagamento *", Select::new(&f.payment_method).placeholder("Selecione"))))
             .child(grid()
-                .child(field("Valor mensal / aula", readonly(amount)))
+                .child(field("Valor", readonly(amount)))
                 .child(field("Taxa única para novos alunos", readonly(money(data::REGISTRATION_FEE))))
-                .child(field("Aula experimental", readonly(money(data::TRIAL_CLASS_FEE))))
-                .child(field("Vencimento mensal", readonly("Todo dia 10".into()))))
+                .when(class.is_some() && scheduled.is_none_or(|(_, s)| matches!(s, data::ClassSchedule::Recurring { .. })), |this| this
+                    .child(field("Aula experimental", readonly(money(data::TRIAL_CLASS_FEE))))
+                    .child(field("Vencimento mensal", readonly("Todo dia 10".into())))))
             .child(field("Informações importantes / necessidades", Textarea::new(&f.notes)))
             .child(v_flex().gap_2().my_3()
                 .child(Checkbox::new("contrato")
@@ -1391,11 +1632,13 @@ impl MaisonApp {
                     .checked(f.image_consent)
                     .on_click(cx.listener(|this, v: &bool, _, cx| { this.form.image_consent = *v; cx.notify() }))))
             .child(note(format!(
-                "A taxa de matrícula de {} é devida uma única vez, ao se tornar aluno. A inscrição na turma exige o aceite do contrato. \
-                 A mensalidade vence todo dia 10. Aula experimental: {}, com crédito integral na primeira \
-                 mensalidade se a matrícula for efetivada em até 5 dias corridos. Aula particular: {} por 1 hora.",
-                money(data::REGISTRATION_FEE), money(data::TRIAL_CLASS_FEE), money(data::PRIVATE_LESSON_FEE)
+                "A taxa de matrícula de {} é devida uma única vez, ao se tornar aluno. A inscrição na turma exige o aceite do contrato.",
+                money(data::REGISTRATION_FEE)
             )))
+            .when(class.is_some() && scheduled.is_none_or(|(_, s)| matches!(s, data::ClassSchedule::Recurring { .. })), |this| this.child(note(format!(
+                "Aula experimental: {}, com crédito integral na primeira mensalidade se a matrícula for efetivada em até 5 dias corridos.",
+                money(data::TRIAL_CLASS_FEE)
+            ))))
             .child(h_flex().gap_2().mt_4()
                 .child(Button::new("enviar").primary().label("Salvar inscrição")
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
@@ -1472,6 +1715,10 @@ impl MaisonApp {
             }),
         );
         let rows = visible.into_iter().map(|(ix, m)| {
+            let mut class_details = format!("{} · {} {}", m.plan, m.days, m.schedule);
+            if let Some(days) = m.private_days {
+                class_details.push_str(&format!(" · {days} dia(s) contratado(s)"));
+            }
             table_row(false)
                 .when(ix % 2 == 1, |row| row.bg(rgb(0xfafbfd)))
                 .child(
@@ -1479,11 +1726,7 @@ impl MaisonApp {
                         .child(m.name.clone())
                         .child(small(m.created_at.clone())),
                 )
-                .child(
-                    cell(1)
-                        .child(m.class.clone())
-                        .child(small(format!("{} · {} {}", m.plan, m.days, m.schedule))),
-                )
+                .child(cell(1).child(m.class.clone()).child(small(class_details)))
                 .child(cell(2).child(m.whatsapp.clone()))
                 .child(cell(3).child(money(m.amount)))
                 .child(cell(4).child(m.payment_method.clone()))
@@ -1704,55 +1947,74 @@ impl MaisonApp {
     fn render_classes(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cf = &self.class_form;
         let editing = cf.editing.is_some();
-        let rows = self
-            .service
-            .state()
-            .classes
-            .iter()
-            .enumerate()
-            .map(|(ix, t)| {
-                let cat = if t.is_for_children() {
-                    "Infantil"
-                } else {
-                    "Adulto"
-                };
-                h_flex()
-                    .py_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(div().flex_1().child(t.name().to_string()))
-                    .child(
-                        div()
-                            .w(px(260.))
-                            .child(format!("{cat} · referência {}", money(t.amount))),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .w(px(180.))
-                            .child(
-                                Button::new(("edit", ix))
-                                    .label("Editar")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.edit_class(ix, window, cx)
-                                    })),
-                            )
-                            .child(Button::new(("del", ix)).danger().label("Excluir").on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.delete_class(ix, window, cx)
-                                }),
-                            )),
-                    )
-            });
+        let kind = selected(&cf.kind, cx).unwrap_or(0);
+        let state = self.service.state();
+        let rows = state.classes.iter().enumerate().map(|(ix, t)| {
+            let cat = if t.is_for_children() {
+                "Infantil"
+            } else {
+                "Adulto"
+            };
+            let teacher = t
+                .teacher_id
+                .as_deref()
+                .and_then(|id| state.person(id))
+                .map_or("Sem professor", |p| p.name.as_str());
+            let schedule = t.schedule.as_ref().map_or_else(
+                || "Recorrente · horário não cadastrado".to_owned(),
+                |s| format!("{} · {} · {}", s.label(), s.days(), s.hours()),
+            );
+            let unit = t
+                .schedule
+                .as_ref()
+                .map_or("mês (referência)", data::ClassSchedule::unit);
+            h_flex()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .child(t.name().to_string())
+                        .child(small(teacher.to_string()))
+                        .child(small(schedule)),
+                )
+                .child(
+                    div()
+                        .w(px(260.))
+                        .child(format!("{cat} · {} / {unit}", money(t.amount))),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .w(px(180.))
+                        .child(Button::new(("edit", ix)).label("Editar").on_click(
+                            cx.listener(move |this, _, window, cx| this.edit_class(ix, window, cx)),
+                        ))
+                        .child(Button::new(("del", ix)).danger().label("Excluir").on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.delete_class(ix, window, cx)
+                            }),
+                        )),
+                )
+        });
 
         panel()
             .child(h2("Turmas e valores"))
-            .child(muted("Edite os valores e nomes abaixo. Eles alimentam o formulário de matrícula."))
+            .child(muted("Turmas recorrentes têm dias fixos toda semana. Turmas especiais têm horário fixo diário entre as datas inicial e final, inclusive."))
             .child(grid()
                 .child(field("Nome da turma/modalidade", Input::new(&cf.name)))
-                .child(field("Mensalidade (R$)", Input::new(&cf.amount)))
-                .child(field("Categoria", Select::new(&cf.category).placeholder("Adulto"))))
+                .child(field(match kind {
+                    0 => "Mensalidade (R$)",
+                    2 => "Valor por dia (R$)",
+                    _ => "Valor do evento (R$)",
+                }, Input::new(&cf.amount)))
+                .child(field("Categoria", Select::new(&cf.category).placeholder("Adulto")))
+                .child(field("Tipo de turma", Select::new(&cf.kind).placeholder("Recorrente")))
+                .child(field("Professor (opcional)", Select::new(&cf.teacher).placeholder("Sem professor"))))
+            .child(cf.schedule.render(kind != 0))
+            .child(small("Cadastre o professor na seção Professores antes de vinculá-lo à turma.".into()))
             .child(h_flex().gap_2().mt_3()
                 .child(Button::new("addclass").primary()
                     .label(if editing { "Salvar alterações" } else { "Adicionar turma" })
@@ -1762,7 +2024,7 @@ impl MaisonApp {
             .child(v_flex().mt_4()
                 .child(h_flex().py_2().gap_2().border_b_1().border_color(rgb(LINE)).text_color(rgb(PLUM_DARK)).font_weight(FontWeight::BOLD)
                     .child(div().flex_1().child("Turma"))
-                    .child(div().w(px(260.)).child("Mensalidade"))
+                    .child(div().w(px(260.)).child("Valor"))
                     .child(div().w(px(180.)).child("Ação")))
                 .children(rows))
             .child(div().mt_4().child(note(
@@ -2078,6 +2340,26 @@ fn person_labels(store: &Store) -> Vec<SharedString> {
     std::iter::once(SharedString::from("Novo cadastro"))
         .chain(store.people.iter().map(person_label))
         .collect()
+}
+
+fn teacher_options(store: &Store) -> SearchableVec<TeacherOption> {
+    SearchableVec::new(
+        std::iter::once(TeacherOption {
+            label: "Sem professor".into(),
+            person_id: None,
+        })
+        .chain(
+            store
+                .teachers
+                .iter()
+                .filter_map(|teacher| store.person(&teacher.person_id))
+                .map(|p| TeacherOption {
+                    label: person_label(p),
+                    person_id: Some(p.id.clone()),
+                }),
+        )
+        .collect::<Vec<_>>(),
+    )
 }
 
 fn account_labels(store: &Store) -> Vec<SharedString> {

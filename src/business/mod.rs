@@ -222,13 +222,6 @@ impl Service {
                 .iter_mut()
                 .find(|t| t.id == class_id)
                 .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
-            if let Some(id) = person_id {
-                if !s.teachers.iter().any(|p| p.person_id == id) {
-                    s.teachers.push(Teacher {
-                        person_id: id.into(),
-                    });
-                }
-            }
             class.teacher_id = person_id.map(str::to_owned);
             Ok(())
         })
@@ -295,6 +288,7 @@ impl Service {
             plan: entry.plan,
             days: entry.days,
             schedule: entry.schedule,
+            private_days: entry.private_days,
             payment_method: entry.payment_method,
             notes: entry.notes,
             accepted_terms: entry.accepted_terms,
@@ -439,10 +433,6 @@ impl Service {
         );
         ensure!(details.accepted_terms, "É necessário aceitar o contrato");
         ensure!(
-            models::DAYS.contains(&details.days.as_str()),
-            "Selecione os dias"
-        );
-        ensure!(
             models::PAYMENT_METHODS.contains(&details.payment_method.as_str()),
             "Selecione a forma de pagamento"
         );
@@ -451,11 +441,38 @@ impl Service {
             .iter()
             .find(|c| c.id == class_id)
             .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
-        let plan = models::class_plans(class)
-            .into_iter()
-            .find(|p| p.label == details.plan)
-            .ok_or_else(|| anyhow::anyhow!("Plano indisponível"))?;
-        details.amount = plan.amount;
+        let private_limit = class
+            .schedule
+            .as_ref()
+            .and_then(models::ClassSchedule::private_days_limit);
+        ensure!(
+            private_limit.is_some() || details.private_days.is_none(),
+            "Somente aulas particulares são contratadas por dia"
+        );
+        if let Some(schedule) = &class.schedule {
+            details.amount = match private_limit {
+                Some(limit) => details
+                    .private_days
+                    .and_then(|days| class.private_total(days))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Informe de 1 a {limit} dias para a aula particular")
+                    })?,
+                None => class.amount,
+            };
+            details.plan = schedule.label().into();
+            details.days = schedule.days();
+            details.schedule = schedule.hours();
+        } else {
+            ensure!(
+                models::DAYS.contains(&details.days.as_str()),
+                "Selecione os dias"
+            );
+            let plan = models::class_plans(class)
+                .into_iter()
+                .find(|p| p.label == details.plan)
+                .ok_or_else(|| anyhow::anyhow!("Plano indisponível"))?;
+            details.amount = plan.amount;
+        }
         details.status = models::STATUS_PENDING.into();
         details.created_at = Self::timestamp();
         s.enrollments.insert(
@@ -499,13 +516,21 @@ impl Service {
         if classes.is_empty() {
             return Ok(());
         }
+        for class in &classes {
+            if let Some(schedule) = &class.schedule {
+                schedule.require_end_time()?;
+            }
+        }
         if !self.state.classes.is_empty() {
             // Uma tentativa anterior pode ter gravado as turmas antes de salvar a configuração.
             let existing = &self.state.classes;
             ensure!(
                 existing.len() == classes.len()
                     && existing.iter().zip(&classes).all(|(a, b)| {
-                        a.name == b.name && a.amount == b.amount && a.category == b.category
+                        a.name == b.name
+                            && a.amount == b.amount
+                            && a.category == b.category
+                            && a.schedule == b.schedule
                     }),
                 "Esse banco já tem turmas. Remova as turmas da configuração para usar as existentes ou escolha outra pasta"
             );
@@ -517,7 +542,11 @@ impl Service {
         })
     }
 
+    /// Grava os dados da turma e seu vínculo opcional com uma pessoa na mesma operação.
     pub fn save_class(&mut self, index: Option<usize>, mut class: Class) -> Result<()> {
+        if let Some(schedule) = &class.schedule {
+            schedule.require_end_time()?;
+        }
         self.change(move |s| {
             match index {
                 Some(i) => {
@@ -526,7 +555,6 @@ impl Service {
                         .get_mut(i)
                         .ok_or_else(|| anyhow::anyhow!("Turma indisponível"))?;
                     class.id.clone_from(&current.id);
-                    class.teacher_id.clone_from(&current.teacher_id);
                     *current = class;
                 }
                 None => s.classes.push(class),

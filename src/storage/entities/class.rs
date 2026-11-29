@@ -10,6 +10,7 @@ pub struct Model {
     pub amount: f64,
     pub category: String,
     pub position: i64,
+    pub schedule: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
