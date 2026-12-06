@@ -19,7 +19,7 @@ o Compose cria o banco e aplica as migrações. `make down` para os serviços
 sem apagar os dados.
 
 - [Guia da aplicação](docs/versao-web.md): comandos, banco local e testes.
-- [Backup diário do PostgreSQL](docs/versao-web.md#backup-diário-do-postgresql): onde ficam as cópias e como testar uma restauração.
+- [Backup do PostgreSQL](docs/versao-web.md#backup-do-postgresql-a-cada-6-horas): a cada 6 horas, na pasta que você escolher.
 - [Regras de negócio](docs/regras-de-negocio.md) e
   [especificações em revisão](docs/revisao/README.md).
 

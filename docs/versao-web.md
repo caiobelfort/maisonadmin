@@ -22,7 +22,7 @@ Alembic e sobe o backend e o frontend. Abra `http://127.0.0.1:3000`.
 | `make db` | Sobe apenas o PostgreSQL, sem aplicar as migrações da aplicação. |
 | `make status` | Mostra o estado dos serviços. |
 | `make logs` | Acompanha os logs. |
-| `make down` | Para os serviços sem apagar os volumes de dados e backups. |
+| `make down` | Para os serviços sem apagar os dados nem os backups. |
 
 O banco `maison` usa o usuário `maison` e escuta em `127.0.0.1:5433`.
 A senha está em `.env.local`; mantenha esse arquivo junto do ambiente local,
@@ -60,36 +60,57 @@ na tela. Saia com `\q` e execute `make up`. Se a variável
 `MAISON_POSTGRES_PASSWORD` também foi definida no ambiente do terminal,
 remova-a desse ambiente para que o Compose use `.env.local`.
 
-## Backup diário do PostgreSQL
+## Backup do PostgreSQL a cada 6 horas
 
 `make up` também sobe o serviço `db-backup`, após o backend aplicar as
-migrações. Ele faz uma cópia no formato custom do `pg_dump` na primeira
-oportunidade de cada dia, no fuso de `MAISON_TIME_ZONE`. Se o Compose estiver
-desligado na virada, faz a cópia ao subir, sem tentar recriar os dias perdidos.
-Falhas são registradas nos logs e o job tenta de novo a cada minuto.
+migrações. Ele faz uma cópia no formato custom do `pg_dump` em cada janela de
+6 horas (00h, 06h, 12h e 18h), no fuso de `MAISON_TIME_ZONE`. Se o Compose
+estiver desligado no início de uma janela, faz a cópia ao subir, sem tentar
+recriar as janelas perdidas. Falhas são registradas nos logs e o job tenta de
+novo a cada minuto.
 
-As cópias `maison-AAAA-MM-DD.dump` ficam no volume `maison-admin_postgres_backups`,
-separado do volume do banco. Após um novo backup bem-sucedido, o job remove
-cópias com pelo menos 30 dias. `make down` preserva as cópias; `docker compose
-down --volumes` não. Como o volume é local e as cópias contêm dados pessoais e
-comprovantes, guarde também uma cópia em outro dispositivo ou armazenamento
-protegido para se recuperar de uma perda do host.
+### Escolher a pasta dos backups
+
+As cópias `maison-AAAA-MM-DD-HHh.dump` são gravadas na pasta definida por
+`MAISON_BACKUP_DIR` em `.env.local`. Sem essa variável, ficam em `backups/`,
+na raiz do projeto (ignorada pelo Git). No Windows, use barras normais:
+
+```sh
+MAISON_BACKUP_DIR=C:/Users/fulano/Documents/Backups Maison
+```
+
+Depois de alterar a pasta, execute `make up` de novo. A pasta é criada se
+não existir. No Linux, ela precisa permitir gravação pelo UID 70, o usuário
+`postgres` da imagem.
+
+Após um novo backup bem-sucedido, o job remove da pasta as cópias com pelo
+menos 30 dias. `make down` e `docker compose down --volumes` preservam as
+cópias, pois elas ficam fora dos volumes do Docker.
+
+### Guardar uma cópia fora do computador
+
+As cópias contêm dados pessoais e comprovantes. Para se recuperar de uma perda
+do computador, mantenha a pasta sincronizada com um armazenamento protegido.
+Com o Google Drive para computador, escolha uma pasta local (por exemplo, em
+`Documentos`) e adicione-a em **Preferências > Meu computador > Adicionar
+pasta**. Evite apontar `MAISON_BACKUP_DIR` para a unidade virtual do Drive
+(`G:`), que pode não ficar acessível ao Docker. Remoções feitas pelo job são
+sincronizadas e vão para a lixeira do Drive.
+
+### Testar uma restauração
+
+Com o Compose em execução, crie uma base separada e substitua o nome pela cópia
+desejada. Os comandos não alteram a base `maison` usada pela aplicação.
 
 ```sh
 docker compose --env-file .env.local logs db-backup
-docker compose --env-file .env.local exec db-backup ls -l /var/lib/postgresql/data
-docker compose --env-file .env.local cp db-backup:/var/lib/postgresql/data/maison-AAAA-MM-DD.dump /caminho/seguro/
-```
-
-Para testar uma restauração com o Compose em execução, crie uma base separada
-e substitua `AAAA-MM-DD` pela data da cópia. Os comandos não alteram a base
-`maison` usada pela aplicação.
-
-```sh
+docker compose --env-file .env.local exec db-backup ls -l /backups
 docker compose --env-file .env.local exec db createdb -U maison maison_restaurado
-docker compose --env-file .env.local exec db-backup pg_restore \
-  --single-transaction --dbname=maison_restaurado /var/lib/postgresql/data/maison-AAAA-MM-DD.dump
+docker compose --env-file .env.local exec db-backup pg_restore   --single-transaction --dbname=maison_restaurado /backups/maison-AAAA-MM-DD-HHh.dump
 ```
+
+No Git Bash, prefixe os comandos que usam `/backups` com `MSYS_NO_PATHCONV=1`
+para que o caminho não seja convertido para um caminho do Windows.
 
 ## Desenvolvimento sem Compose
 

@@ -51,8 +51,8 @@ services:
       PGCONNECT_TIMEOUT: "10"
       TZ: ${MAISON_TIME_ZONE:-America/Sao_Paulo}
     volumes:
-      # Usa o diretório gravável pelo usuário postgres da imagem, em outro volume.
-      - postgres_backups:/var/lib/postgresql/data
+      # Pasta do host escolhida pelo usuário; pode ser sincronizada com a nuvem.
+      - ${MAISON_BACKUP_DIR:-./backups}:/backups
       - ./scripts/backup-db.sh:/backup-db.sh:ro
 
   frontend:
@@ -76,4 +76,3 @@ services:
 
 volumes:
   postgres_data:
-  postgres_backups:
