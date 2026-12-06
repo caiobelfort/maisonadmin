@@ -22,7 +22,7 @@ Alembic e sobe o backend e o frontend. Abra `http://127.0.0.1:3000`.
 | `make db` | Sobe apenas o PostgreSQL, sem aplicar as migrações da aplicação. |
 | `make status` | Mostra o estado dos serviços. |
 | `make logs` | Acompanha os logs. |
-| `make down` | Para os serviços sem apagar os dados do PostgreSQL. |
+| `make down` | Para os serviços sem apagar os volumes de dados e backups. |
 
 O banco `maison` usa o usuário `maison` e escuta em `127.0.0.1:5433`.
 A senha está em `.env.local`; mantenha esse arquivo junto do ambiente local,
@@ -38,6 +38,58 @@ Se houver conflito de portas, acrescente `MAISON_WEB_PORT` ou
 `MAISON_POSTGRES_PORT` a `.env.local`. Para mudar o fuso horário usado pela
 API, defina `MAISON_TIME_ZONE` (padrão: `America/Sao_Paulo`). Não exponha
 os serviços na rede: o aplicativo não possui autenticação por operador nem TLS.
+
+### Recuperar acesso ao banco se `.env.local` foi recriado
+
+Se `make up` mostrar que o PostgreSQL está saudável, mas o backend não
+subir, confira `docker compose --env-file .env.local logs backend`.
+Se o erro for `password authentication failed for user "maison"`, o banco
+pode ainda estar usando a senha do volume existente. Se você guardou o
+`.env.local` original, restaure-o. Caso contrário, sincronize a senha do
+usuário `maison` com a que foi gerada no novo `.env.local`, sem apagar os
+dados:
+
+```sh
+make db
+docker compose --env-file .env.local exec db psql -U maison -d postgres
+```
+
+No prompt do `psql`, digite `\password maison` e informe, duas vezes, apenas
+o valor de `MAISON_POSTGRES_PASSWORD` do `.env.local`. A entrada não aparece
+na tela. Saia com `\q` e execute `make up`. Se a variável
+`MAISON_POSTGRES_PASSWORD` também foi definida no ambiente do terminal,
+remova-a desse ambiente para que o Compose use `.env.local`.
+
+## Backup diário do PostgreSQL
+
+`make up` também sobe o serviço `db-backup`, após o backend aplicar as
+migrações. Ele faz uma cópia no formato custom do `pg_dump` na primeira
+oportunidade de cada dia, no fuso de `MAISON_TIME_ZONE`. Se o Compose estiver
+desligado na virada, faz a cópia ao subir, sem tentar recriar os dias perdidos.
+Falhas são registradas nos logs e o job tenta de novo a cada minuto.
+
+As cópias `maison-AAAA-MM-DD.dump` ficam no volume `maison-admin_postgres_backups`,
+separado do volume do banco. Após um novo backup bem-sucedido, o job remove
+cópias com pelo menos 30 dias. `make down` preserva as cópias; `docker compose
+down --volumes` não. Como o volume é local e as cópias contêm dados pessoais e
+comprovantes, guarde também uma cópia em outro dispositivo ou armazenamento
+protegido para se recuperar de uma perda do host.
+
+```sh
+docker compose --env-file .env.local logs db-backup
+docker compose --env-file .env.local exec db-backup ls -l /var/lib/postgresql/data
+docker compose --env-file .env.local cp db-backup:/var/lib/postgresql/data/maison-AAAA-MM-DD.dump /caminho/seguro/
+```
+
+Para testar uma restauração com o Compose em execução, crie uma base separada
+e substitua `AAAA-MM-DD` pela data da cópia. Os comandos não alteram a base
+`maison` usada pela aplicação.
+
+```sh
+docker compose --env-file .env.local exec db createdb -U maison maison_restaurado
+docker compose --env-file .env.local exec db-backup pg_restore \
+  --single-transaction --dbname=maison_restaurado /var/lib/postgresql/data/maison-AAAA-MM-DD.dump
+```
 
 ## Desenvolvimento sem Compose
 

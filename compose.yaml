@@ -2,11 +2,11 @@ name: maison-admin
 
 services:
   db:
-    image: postgres:17-alpine
+    image: &postgres-image postgres:17-alpine
     environment:
-      POSTGRES_DB: maison
-      POSTGRES_USER: maison
-      POSTGRES_PASSWORD: ${MAISON_POSTGRES_PASSWORD:?Execute make up para gerar .env.local}
+      POSTGRES_DB: &postgres-db maison
+      POSTGRES_USER: &postgres-user maison
+      POSTGRES_PASSWORD: &postgres-password ${MAISON_POSTGRES_PASSWORD:?Execute make up para gerar .env.local}
     ports:
       - "127.0.0.1:${MAISON_POSTGRES_PORT:-5433}:5432"
     volumes:
@@ -33,6 +33,28 @@ services:
       timeout: 4s
       retries: 30
 
+  db-backup:
+    image: *postgres-image
+    user: postgres
+    init: true
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/backup-db.sh"]
+    depends_on:
+      # O backend só fica saudável depois de aplicar as migrações.
+      backend:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGDATABASE: *postgres-db
+      PGUSER: *postgres-user
+      PGPASSWORD: *postgres-password
+      PGCONNECT_TIMEOUT: "10"
+      TZ: ${MAISON_TIME_ZONE:-America/Sao_Paulo}
+    volumes:
+      # Usa o diretório gravável pelo usuário postgres da imagem, em outro volume.
+      - postgres_backups:/var/lib/postgresql/data
+      - ./scripts/backup-db.sh:/backup-db.sh:ro
+
   frontend:
     build: ./frontend
     environment:
@@ -54,3 +76,4 @@ services:
 
 volumes:
   postgres_data:
+  postgres_backups:
